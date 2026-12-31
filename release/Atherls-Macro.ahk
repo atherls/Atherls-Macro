@@ -1,7 +1,7 @@
 ﻿#Requires AutoHotkey v2.0
 #SingleInstance Force
 KeyHistory(0)
-macroVersion := "1.03"
+macroVersion := "1.04"
 releaseRepo := "atherls/Atherls-Macro"
 updateJob := 0, lastOffered := ""
 gameView := 0
@@ -25,11 +25,11 @@ communityURL := "https://discord.gg/3GA23RjUKz"
 ; Keep Auto Retry off. Only recognized final amounts count toward totals.
 ; Atherls Macro   /   Anime Dimensions | 1920x1080 preferred | Auto Retry OFF
 ; The Dimensions page records inputs. Tests runs individual checks from buttons.
-; Modes > Infinite or Dimensions selects the filler for F8. Tests can run Infinite once.
+; Modes > Infinite or Dimensions selects the filler for F1. Tests can run Infinite once.
 ; For Dimensions choose a map, difficulty and slot, use Join and record, and move only after REC.
 ; Record gameplay only. Results end the recording. F9 also saves. Use Tests to replay once.
 ; Leave Auto Retry off for both modes. Disable Auto Play for Dimensions.
-; F8 uses Retry for consecutive Dimensions and Infinite runs, then Leave to switch.
+; F1 uses Retry for consecutive Dimensions and Infinite runs, then Leave to switch.
 ; Infinite finishes at :57 or :59. A running Speed Raid always finishes.
 ; Dimensions finishes the current run before switching. At :55/:57/:59,
 ; Leave replaces Retry at the next rewards screen. Resets apply only to Infinite.
@@ -49,14 +49,14 @@ communityURL := "https://discord.gg/3GA23RjUKz"
 ; A due Speed Raid waits for the current battle to finish. Recheck before voting Retry.
 ; The next mode equips its chosen row. Restore previous is a fallback for unassigned modes.
 ; Leave Shift Lock off and do not move the mouse during selection.
-; Start in the main lobby. F8 starts a fresh rotation.
-; At :00:00 through :09:59 F8 requests a raid now. Automatic cycles skip a used hour.
-; Ctrl+F8 continues a visible, active Infinite battle after a clock check.
-; F2 pauses or resumes a rotation. Change Roblox client size
-; while paused, then focus the same Roblox window and press F2.
+; F1 checks the current screen before choosing the next action.
+; At :00:00 through :09:59 F1 requests a raid now. Automatic cycles skip a used hour.
+; An existing Infinite fight needs a live, increasing timer before any reset.
+; F3 pauses or resumes a rotation. Change Roblox client size
+; while paused, then focus the same Roblox window and press F3.
 ; F7 finishes Infinite early. F9 stop. Ctrl+F12 exit.
 ; Group Finder -> selected Easy raid. The game handles the return after a raid.
-; Modes > Raid rejoin cycles App / Browser / Off. Test it in the lobby before F8.
+; Modes > Raid rejoin cycles App / Browser / Off. Test it in the lobby before F1.
 ; After 125 seconds in a stalled hourly queue, rejoin only from a verified
 ; lobby or Group Finder. Max two link requests per raid hour in this process.
 ; A link may require approval or return to the same server.
@@ -167,8 +167,10 @@ sessionRoute := 0
 speedExpected := SpLoadDeadline()
 LoadFillerSettings()
 dimDifficulty := DimReadDifficulty()
+dimVerified := 0
 capturing := false
 finishRoute := false
+recCard := 0
 heldGameKeys := Map()
 ; Reserve event 1 for older recordings. Never renumber the other keys.
 gameKeys := ["RButton","LButton","w","a","s","d","Space","LShift","1","2","3","4","5","q","e","r","z","x"]
@@ -188,12 +190,15 @@ try {
 
 #HotIf WinActive("ahk_exe RobloxPlayerBeta.exe")
 F4::DungeonTask("rec",false)
+F1::RunLoop(true)
 F8::RunLoop(true)
-^F8::RunLoop(true,false,true)
 #HotIf IsObject(rotation) && WinActive("ahk_exe RobloxPlayerBeta.exe")
-F2::ToggleRun()
+F3::ToggleRun()
 F7::FinishEarly()
+#HotIf (WinActive("ahk_exe RobloxPlayerBeta.exe") || (IsObject(desk) && WinActive("ahk_id " desk.Hwnd)))
+F5::RestartPanel()
 #HotIf running
+F2::RouteStop()
 F9::RouteStop()
 #HotIf
 ^F12::ExitApp()
@@ -389,7 +394,7 @@ ClickBurst(label, x, y, source, target, attempt) {
         if (source = "Easy" || finderButton) && !CanEnterRaid(stamp)
             return clicks
         if IsObject(rotation) {
-            ; Keep these deadlines across F2 and retry recovery.
+            ; Keep these deadlines across F3 and retry recovery.
             if source = "Play"
                 rotation.playAfter := RouteClock()+3000
             if finderButton
@@ -1121,7 +1126,9 @@ ReadLayout(key) {
 AimPoint(source,x,y,small,&tx,&ty) {
     v := gameView, unit := v.cw/960
     tx := small ? SpX(x) : ClientX(x), ty := small ? SpY(y) : ClientY(y)
-    if source = "Modes|DimensionMenu" {
+    if small && InStr(source,"@Bag") = 1 {
+        BagAim(source,x,y,&tx,&ty)
+    } else if source = "Modes|DimensionMenu" {
         m := ReadLayout("Modes")
         if !m
             return false
@@ -1168,6 +1175,7 @@ AimPoint(source,x,y,small,&tx,&ty) {
 
 AimStable(source,x,y,small,tx,ty) {
     if source != "Modes|DimensionMenu" && source != "Play" && source != "Tabs" && source != "Easy"
+        && InStr(source,"@Bag") != 1
         return true
     gameView.frames.Clear()
     return AimPoint(source,x,y,small,&nx,&ny) && Abs(tx-nx) <= Max(3,2*scale)
@@ -1216,6 +1224,10 @@ ReadScreenTest(*) {
 }
 
 ScreenSummary() {
+    if SpHaveBag() {
+        row := BagSelection()
+        return row > 0 ? "Bag  |  Loadout " row " is ACTIVE" : (row = 0 ? "Bag  |  Loadout button detected" : "Bag  |  Cannot confirm ACTIVE row")
+    }
     for key in ["Modes","Tabs","Raid","Play","Badge"] {
         m := ReadLayout(key)
         if !m
@@ -1292,7 +1304,7 @@ ToggleRun() {
     }
     rescan := true
     Status(holdRun ? "Paused  |  Open the panel to resume or stop." : "Resuming  |  checking time and game")
-    KeyWait "F2"
+    KeyWait "F3"
 }
 
 HourKey() => SubStr(A_Now, 1, 10)
@@ -1310,7 +1322,7 @@ LiveHUD() => Seen("CounterPanel") || Seen("On") || (Seen("Battle") && Seen("Dung
     || (AutoHUD() && AutoState() != "")
 
 NewCycle(hourly) {
-    return {hourly:hourly, speedRetried:false, equipped:"", loadout:0, replay:NewReplay(), dim:0, speedOnly:false, sp:0, stage:"lobby", raid:false, dimension:false, sentAt:0,
+    return {hourly:hourly, scan:0, speedRetried:false, equipped:"", loadout:0, replay:NewReplay(), dim:0, speedOnly:false, sp:0, stage:"lobby", raid:false, dimension:false, sentAt:0,
         queueStart:0, recovery:0, joined:"", due:"", playAfter:0, finderAfter:0, raidScroll:0, autoAfter:0, data:NewReading(), finishing:false, resets:0, part:0,
         tapping:false, nextKey:0, resetAt:0, lastTry:0, armed:false, tickError:"", autoReady:false, checkAgain:false}
 }
@@ -1321,7 +1333,7 @@ ReadyToRun(s) {
     target := "ahk_id " gameWindow
     while !cancelled {
         if !WinExist(target)
-            throw Error("Roblox closed. Start again from the lobby.")
+            throw Error("Roblox closed. Reopen the game and press Start.")
         if !WinActive(target) || WinGetMinMax(target) = -1 {
             if !holdRun {
                 ReleaseGameKeys()
@@ -1353,6 +1365,9 @@ ReadyToRun(s) {
                 if rescan {
                     rescan := false
                     s.checkAgain := true
+                    if IsObject(s.scan) {
+                        s.scan.changes := 0, s.scan.previous := -1, s.scan.candidate := -1
+                    }
                     rescue.panelAt := 0, rescue.checkAt := 0
                     ; Re-read the active Bag row on resume.
                     if s.stage = "loadout" {
@@ -1377,7 +1392,7 @@ ReadyToRun(s) {
     return false
 }
 
-; This check runs only after a deliberate mid-Infinite request. It sends no input.
+; Read-only battle check for automatic pickup.
 ; The shared Auto icon and the enemies counter confirm combat, not the game mode.
 MidCombat() {
     if !Seen("Battle") || Seen("CounterPanel") || Seen("Rewards") || LobbyVisible()
@@ -1432,51 +1447,131 @@ ClockUnits() {
     return MatchDigit(mask,w,bx,by,bw,bh)
 }
 
-VerifyInfinite() {
-    Status("Checking Auto, enemies left and the timer")
-    deadline := RouteClock()+18000
-    previous := -1, candidate := -1, changes := 0, stamp := 0
-    while RouteClock() < deadline {
-        Guard()
-        if Seen("RaidBadge") || RaidPanel()
-            throw Error("Raid rewards detected. No takeover.")
-        if Seen("Rewards") || LobbyVisible()
-            throw Error("Use Continue Infinite while the fight is in progress.")
-        if Seen("CounterPanel")
-            throw Error("Wait until the timer is visible, then click Continue Infinite.")
-        digit := MidCombat() ? ClockUnits() : -1
-        now := RouteClock()
-        if digit >= 0 && digit = candidate && digit != previous {
-            if previous >= 0 && now-stamp <= 1750 && digit = Mod(previous+9,10)
-                throw Error("Timer counts down. Skipping this battle.")
-            if previous >= 0 && digit = Mod(previous+1,10) && now-stamp >= 380 && now-stamp <= 1750
-                changes += 1
-            else
-                changes := 0
-            previous := digit, stamp := now
-            Status("Checking Infinite  |  " changes "/3 timer changes")
-            if changes >= 3 && MidCombat() && !Seen("RaidBadge") && !RaidPanel()
-                return
-        }
-        candidate := digit
-        WaitMs(130)
+; Only inspect uncommitted phases. An existing queue, route, reset or
+; reward transaction retains its own state, including across F3.
+MayPickUp(s) {
+    return s.hourly && !s.speedOnly && !s.sentAt && !s.queueStart && !s.finishing
+        && (s.stage = "lobby" || s.stage = "setup" || s.stage = "loadout")
+}
+
+PickupDeadline(stamp,existing) {
+    if existing != ""
+        return existing
+    if CanEnterRaid(stamp)
+        return stamp
+    return SubStr(stamp,1,10) Format("{:02}",infiniteMinute) "00"
+}
+
+; Require two readings per digit and three consecutive forward ticks.
+; A skipped number, obscured clock or countdown cannot authorize a reset.
+AdvancePickup(p,digit,now) {
+    if digit < 0 {
+        p.candidate := -1
+        return false
     }
-    throw Error("Could not confirm Infinite. Show Auto and the timer, then click Continue Infinite.")
+    if digit != p.candidate {
+        p.candidate := digit
+        return false
+    }
+    if digit = p.previous
+        return false
+    elapsed := now-p.stamp
+    if p.previous >= 0 && digit = Mod(p.previous+1,10) && elapsed >= 380 && elapsed <= 1750
+        p.changes += 1
+    else
+        p.changes := 0
+    p.previous := digit, p.stamp := now
+    return p.changes >= 3
 }
 
-ContinueInfinite(*) {
-    if running || uiBusy
-        return
-    SetTimer RunLoop.Bind(true,true,true), -1
+PickupNotice(msg) {
+    if runNote != msg
+        Status(msg)
 }
 
+PickupScreen(s) {
+    global inInfinite, raidHour
+    if !MayPickUp(s)
+        return false
+    ; The two fillers share the rewards screen. Never invent a recording,
+    ; vote Retry or count a run that this session did not observe.
+    if Seen("Rewards") {
+        s.scan := 0
+        WaitMs(220)
+        if Seen("Rewards") && Seen("LeaveButton") && Seen("RetryButton") && !RaidPanel() {
+            s.stage := "pickupExit"
+            s.leaveAfter := 0
+            Status("Results found  |  returning to the lobby for the next activity")
+        }
+        return true
+    }
+    if RaidPanel() || (Seen("RaidBadge") && (Seen("Battle") || Seen("Auto") || Seen("On"))) {
+        s.scan := 0
+        WaitMs(350)
+        if !LobbyVisible() && (RaidPanel() || (Seen("RaidBadge") && (Seen("Battle") || Seen("Auto") || Seen("On")))) {
+            Guard()
+            s.stage := "battle", s.raid := true, s.dimension := false
+            s.checkAgain := false, s.loadout := 0, s.joined := HourKey()
+            raidHour := s.joined, inInfinite := false
+            Status("Raid detected  |  continuing without rejoining")
+        }
+        return true
+    }
+    if LobbyVisible() || Seen("Tabs") || Seen("Modes") || SpHaveBag() || Seen("SpPick") || Seen("SpIntro") || Seen("DailyPanel") {
+        s.scan := 0
+        return false
+    }
+    if !LiveHUD() && !Seen("Auto") && !Seen("Battle") && !Seen("DungeonHUD") {
+        if IsObject(s.scan) {
+            s.scan.changes := 0, s.scan.previous := -1, s.scan.candidate := -1
+            PickupNotice("Waiting for the battle screen to return")
+            WaitMs(300)
+            return true
+        }
+        return false
+    }
+    if !IsObject(s.scan) {
+        s.scan := {candidate:-1,previous:-1,stamp:0,changes:0,due:PickupDeadline(A_Now,s.due)}
+    }
+    p := s.scan
+    digit := MidCombat() ? ClockUnits() : -1
+    if AdvancePickup(p,digit,RouteClock()) && MidCombat() && !Seen("RaidBadge") && !RaidPanel() {
+        Guard()
+        s.due := p.due, s.dimension := true, s.raid := false, s.loadout := 0
+        if !s.replay.speedAt
+            s.replay.speedAt := FillerSpeedCheck(false)
+        s.stage := "battle", s.checkAgain := false, s.scan := 0
+        inInfinite := true
+        Status(FinishDue(s) ? "Infinite confirmed  |  cutoff reached, finishing now" : "Infinite confirmed  |  finish at :" infiniteMinute)
+        return true
+    }
+    PickupNotice(digit < 0 ? "Checking battle  |  show Auto and the timer" : "Checking Infinite  |  " p.changes "/3 forward ticks")
+    WaitMs(100)
+    return true
+}
 
-RunLoop(hourly, fromPanel := false, fromInfinite := false, speedOnce := false) {
+PickupExit(s) {
+    if Seen("Rewards") {
+        if RouteClock() >= s.leaveAfter && Seen("RetryButton") && Seen("LeaveButton") && !RaidPanel() {
+            s.leaveAfter := RouteClock()+3500
+            SpClick("Rewards+RetryButton+LeaveButton",855,522,350)
+        }
+    } else {
+        WaitMs(500)
+        if !Seen("Rewards") {
+            s.stage := "lobby", s.loadout := 0, s.equipped := "", s.dimension := false
+            s.due := "", s.checkAgain := false
+        }
+    }
+    WaitMs(200)
+}
+
+RunLoop(hourly, fromPanel := false, speedOnce := false) {
     global running, cancelled, gameWindow, scale, inInfinite, finishNow, rotation, rescan, holdRun, raidHour
     global sessionRoute
     if running || uiBusy
         return
-    if (!hourly || filler = "Infinite" || fromInfinite) && !ApplyInterval(false)
+    if (!hourly || filler = "Infinite") && !ApplyInterval(false)
         return
     running := true
     cancelled := false
@@ -1497,7 +1592,7 @@ RunLoop(hourly, fromPanel := false, fromInfinite := false, speedOnce := false) {
                 WinRestore(target)
             WinActivate(target)
             if !WinWaitActive(target,,3)
-                throw Error("Open the Roblox window in the lobby, then try again.")
+                throw Error("Open the Roblox window and try again.")
             Sleep 400
         } else {
             gameWindow := WinActive("ahk_exe RobloxPlayerBeta.exe")
@@ -1511,32 +1606,16 @@ RunLoop(hourly, fromPanel := false, fromInfinite := false, speedOnce := false) {
         WriteLog("Roblox " w "x" h "  |  " (w = 1920 && h = 1080 ? "1080p reference" : "Adaptive layout. Use Tests to check screen detection."))
         if hookURL = ""
             WriteLog("Saving results on this PC. Open Webhooks to set up Discord.")
-        if fromInfinite {
-            ; Save the intended cutoff even if verification crosses the hour.
-            due := HourKey() Format("{:02}",infiniteMinute) "00"
-            if !fromPanel && (!KeyWait("Ctrl","T4") || !KeyWait("F8","T4"))
-                throw Error("Release the shortcut keys before starting.")
-            VerifyInfinite()
-            Guard()
-            rotation := NewCycle(true)
-            rotation.due := due
-            rotation.replay.speedAt := FillerSpeedCheck(false)
-            rotation.stage := "battle"
-            inInfinite := true
-            Status("Infinite confirmed  |  finish at :" infiniteMinute)
-        } else {
-            rotation := NewCycle(hourly)
-            rotation.speedOnly := speedOnce
-            if hourly
-                WriteLog("Priority  |  Hourly Raid > Speed Raid > " filler ". Daily Challenge, if enabled, follows Speed Raid.")
-            ; Only a new hourly start may override a previously completed hour.
-            ; Resume, error recovery and automatic cycles never clear raidHour.
-            if hourly && RaidWindow(A_Now) {
+        rotation := NewCycle(hourly)
+        rotation.speedOnly := speedOnce
+        if hourly {
+            if !fromPanel && (!KeyWait("F1","T4") || !KeyWait("F8","T4"))
+                throw Error("Release F1 or F8 before starting.")
+            WriteLog("Priority  |  Hourly Raid > Speed Raid > " filler ". Daily Challenge, if enabled, follows Speed Raid.")
+            if RaidWindow(A_Now)
                 raidHour := ""
-                Status("Raid entry open  |  joining now")
-            } else
-                Status("Checking lobby  |  Open the panel to pause or stop.")
         }
+        Status(hourly ? "Checking current game screen" : "Checking lobby for test")
         StartActivityClock()
         SetActionArea()
         ParkBoard()
@@ -1568,6 +1647,8 @@ RunLoop(hourly, fromPanel := false, fromInfinite := false, speedOnce := false) {
                 break
             try {
                 Guard()
+                if PickupScreen(rotation)
+                    continue
                 HideGamePanels()
                 if rotation.stage = "setup" || rotation.stage = "lobby"
                     LobbyActivity(rotation)
@@ -1705,14 +1786,43 @@ SetupStep(s) {
     ; Prefer the deepest visible screen. PLAY may linger behind the browser.
     pages := "Party|Options|Infinite|Easy|Finder|Tabs|Modes|DimensionMenu|Play"
     page := MenuState(pages,0)
-    if page = ""
+    if page = "" {
+        if MayPickUp(s) {
+            PickupNotice("Checking current screen  |  waiting for a menu or battle HUD")
+            WaitMs(450)
+            return
+        }
         throw Error("Waiting for lobby or menu. No clicks sent.")
+    }
     WaitMs(180)
     if MenuState(pages,0) != page || LateLaunch(s)
         return
+    if MayPickUp(s) && !s.dimension && (page = "Infinite" || page = "Options" || page = "Party") && Seen("Tabs") {
+        ; Only proceed from the verified Infinite browser. Never start a
+        ; Dimension party or invent the progress of a recorded route.
+        if Seen("DungeonSetup") || Seen("DungeonParty") || Seen("Finder") {
+            PickupNotice("Unclear party type  |  close the browser to continue")
+            WaitMs(300)
+            return
+        }
+        if RaidDue() || filler != "Infinite" {
+            SpClick("Tabs",832,156,650)
+            return
+        }
+        s.stage := "setup", s.dimension := true
+        if s.due = ""
+            s.due := PickupDeadline(A_Now,"")
+        if !s.replay.speedAt
+            s.replay.speedAt := FillerSpeedCheck(false)
+    }
+    if MayPickUp(s) && (page = "Finder" || page = "Easy") && !RaidDue() {
+        PickupNotice("Outside raid time  |  close Group Finder to continue from the lobby")
+        WaitMs(500)
+        return
+    }
     if s.stage = "lobby" {
         if page != "Play" && page != "Modes" && page != "DimensionMenu"
-            && !(s.hourly && CanEnterRaid(A_Now) && (page = "Easy" || page = "Finder" || page = "Tabs"))
+            && !(s.hourly && (page = "Easy" || page = "Finder" || (page = "Tabs" && CanEnterRaid(A_Now))))
             throw Error("Waiting for the main lobby. Close the current menu.")
         s.stage := "setup"
     }
@@ -1800,7 +1910,7 @@ SetupStep(s) {
             if !CanEnterRaid(A_Now) {
                 Status("Raid lobby  |  waiting for entry at :00")
                 while !CanEnterRaid(A_Now) {
-                    if !Seen("Tabs")
+                    if !Seen("Tabs") || LiveHUD() || Seen("Rewards")
                         return
                     LobbyActivity(s)
                     WaitMs(400)
@@ -2093,7 +2203,7 @@ LaunchStep(s) {
     inInfinite := !s.raid
 }
 
-; A Dimension route contains combat only. F8 owns the lobby, results and retries.
+; A Dimension route contains combat only. F1 owns the lobby, results and retries.
 ; Use an elapsed-time clock during play. Save only the corresponding UTC
 ; deadline so a restart can recover it without reusing an old system uptime.
 SpLoadDeadline() {
@@ -2113,7 +2223,7 @@ SpMarkComplete(p) {
     if p.cooldownSet
         return
     ; The tile in the recording counts down from rewards, not the Start click.
-    ; Keep the first timestamp through Leave retries, F2 and character restore.
+    ; Keep the first timestamp through Leave retries, F3 and character restore.
     p.cooldownSet := true
     speedExpected := RouteClock()+1800000
     deadline := DateAdd(A_NowUTC,1800,"Seconds")
@@ -2174,7 +2284,7 @@ SpeedWindowOpened(since) {
     return speedEnabled && since < deadline && RouteClock() >= deadline
 }
 
-; Use the same order on F8, after any return, after a reconnect and when
+; Use the same order on F1, after any return, after a reconnect and when
 ; reopening PLAY after a loadout check. The live label overrides a stale ETA.
 LobbyTask(s) {
     if !s.hourly
@@ -2227,7 +2337,7 @@ FillerNext(s) {
     }
     if dailyEnabled && dailyChecked != DailyKey() && DailyDue()
         return "Daily Raid Challenge"
-    ; Ctrl+F8 can attach to Infinite while the hourly selection is Dimensions.
+    ; Start can attach to Infinite while the hourly selection is Dimensions.
     if s.stage != "dim" && filler = "Dimensions"
         return "Dimensions"
     return ""
@@ -2397,8 +2507,44 @@ DimStart(s) {
 
 DimBattle() {
     ; A loading screen can look like the dark timer diamonds. Require digits.
-    return Seen("DungeonHUD") && !Seen("Rewards") && !Seen("Tabs")
-        && PixelSearch(&tx,&ty,EdgeX(529),EdgeY(275),EdgeX(551),EdgeY(289),0xFFFFFF,55)
+    if Seen("Rewards") || Seen("Tabs")
+        return false
+    if Seen("DungeonHUD") && PixelSearch(&tx,&ty,EdgeX(529),EdgeY(275),EdgeX(551),EdgeY(289),0xFFFFFF,55)
+        return true
+    if Seen("RaidBadge") || RaidPanel() || Seen("Play")
+        return false
+    return ShiftedTimer(GameImage(true))
+}
+
+ShiftedTimer(f) {
+    ; Require red enemy marker, dark HUD geometry and separated bright digit strokes.
+    pts := patterns["DungeonHUD"].Clone()
+    pts.Length := 10
+    loop 17 {
+        dy := 2*A_Index-18
+        loop 17 {
+            dx := 2*A_Index-18
+            if !CloseRGB(ImageRGB(f,934+dx,427+dy),0xFF5946,52)
+                continue
+            if MaskHits(f,pts,dx,dy,5/3,25,3) < 6
+                continue
+            strokes := 0, firstX := 0
+            loop 45 {
+                x := 875+dx+A_Index
+                loop 16 {
+                    if CloseRGB(ImageRGB(f,x,469+dy+A_Index),0xFFFFFF,64) {
+                        if !firstX
+                            firstX := x
+                        strokes += 1
+                        if strokes >= 5 && x-firstX >= 10
+                            return true
+                        break
+                    }
+                }
+            }
+        }
+    }
+    return false
 }
 
 DimSetup(s) {
@@ -2416,7 +2562,7 @@ DimSetup(s) {
         return false
     }
     if Seen("DungeonParty") && d.mapped {
-        ; Record the phase before the button press in case F2 interrupts it.
+        ; Record the phase before the button press in case F3 interrupts it.
         d.sent := RouteClock(), d.phase := "loading"
         Status("Starting " dungeonName " Dimension")
         SpClick("DungeonParty",779,496)
@@ -2498,6 +2644,8 @@ RunStage(s) {
     global inInfinite
     data := s.data
     switch s.stage {
+        case "pickupExit":
+            PickupExit(s)
         case "dim":
             return DimStep(s)
         case "challenge":
@@ -2835,7 +2983,11 @@ ResetTick(s) {
         return
     try {
         Guard()
-        if Seen("ResultHeader") || LobbyVisible()
+        if Seen("ResultHeader") || LobbyVisible() || Seen("RaidBadge") || RaidPanel()
+            return
+        if !s.part && ((!LiveHUD() && !Seen("Battle")) || Seen("Tabs") || Seen("Modes") || SpHaveBag())
+            return
+        if !s.armed || rotation != s || s.stage != "battle" || !inInfinite
             return
         ; A longer key-down gives the game several frames to receive each input.
         SetKeyDelay 30, 110
@@ -3344,14 +3496,14 @@ SpClick(source,x,y,waitAfter := 360,step := 1,launch := 0,resultRun := 0) {
         return false
     Guard()
     ; The :55/:57/:59 cutoff or a cooldown can pass during the hover. Check
-    ; again immediately before pressing Retry, including after an F2 pause.
+    ; again immediately before pressing Retry, including after an F3 pause.
     if IsObject(resultRun) && !CommitResultClick(resultRun,source)
         return false
     if IsObject(launch) {
         if launch.HasOwnProp("rewardDay") && !ReserveDaily(launch)
             return false
         ; Commit the attempt only after all hover, focus and page checks pass.
-        ; F2 during the click resumes the loading check instead of pressing again.
+        ; F3 during the click resumes the loading check instead of pressing again.
         launch.sent := RouteClock(), launch.launched += 1, launch.phase := "loading"
     }
     try {
@@ -3366,31 +3518,50 @@ SpClick(source,x,y,waitAfter := 360,step := 1,launch := 0,resultRun := 0) {
 
 ; Locate the narrow, gray scrollbar thumb. Ignore the frame and portraits.
 SpThumb(f) {
+    ; The 1080p layout places the handle near 1008, while other sizes
+    ; place it near 1014. Find its middle, not the first bright edge.
     best := 0, longest := 0
-    for x in [1014,1013,1015,1012,1016,1011,1017] {
-        streak := 0
-        loop 333 {
-            y := A_Index+196
+    loop 22 {
+        x := 1000+A_Index, streak := 0
+        loop 342 {
+            y := A_Index+193
             c := SpColor(f,x,y), r := c>>16, g := (c>>8)&255, b := c&255
-            if r > 60 && r < 225 && Max(r,g,b)-Min(r,g,b) <= 33
+            if Min(r,g,b) >= 60 && Max(r,g,b) <= 218 && Max(r,g,b)-Min(r,g,b) <= 33
                 streak += 1
-            else
+            else {
+                if streak >= 9 && streak <= 331 && streak > longest {
+                    longest := streak
+                    best := {x:x,top:y-streak,bottom:y-1,len:streak}
+                }
                 streak := 0
-            if streak >= 9 && streak > longest {
-                longest := streak
-                best := {x:x, top:y-streak+1, bottom:y, len:streak}
             }
         }
-        if longest >= 20
-            break
     }
+    if !best
+        return 0
+    mid := (best.top+best.bottom)//2
+    left := best.x, right := best.x
+    for dir in [-1,1] {
+        loop 9 {
+            xx := best.x+dir*A_Index
+            if xx < 1001 || xx > 1022 || !CloseRGB(SpColor(f,xx,mid),0x858585,70)
+                break
+            if dir < 0
+                left := xx
+            else
+                right := xx
+        }
+    }
+    if right-left > 8
+        return 0
+    best.x := Round((left+right)/2)
     return best
 }
 
 SpReadThumb() {
     if !Seen("SpPick")
         throw Error("Character selection changed.")
-    return SpThumb(SpFrame(1008,194,1021,534))
+    return SpThumb(SpFrame(1000,193,1024,537))
 }
 
 SpWheel(x,y,direction,n,bag := false) {
@@ -3472,8 +3643,9 @@ SpRows(f) {
 ; Disabled portraits have a dark tint. Sample only the visible part of the
 ; portrait itself. No highlight, outline or aura is required before Start.
 SpAvailable(f,x,y) {
-    bright := 0
+    bright := 0, bands := 0
     loop 21 {
+        lit := 0
         yy := y-55+A_Index*5
         if yy < 201 || yy > 526
             continue
@@ -3481,10 +3653,13 @@ SpAvailable(f,x,y) {
             c := SpColor(f,x-55+A_Index*5,yy)
             if Max(c>>16,(c>>8)&255,c&255) >= 105 {
                 bright += 1
-                if bright >= 9
-                    return true
+                lit += 1
             }
         }
+        if lit >= 2
+            bands += 1
+        if bright >= 9 && bands >= 3
+            return true
     }
     return false
 }
@@ -3508,7 +3683,7 @@ SpBottomRow(p,rows,bar) {
 SpCandidate(p) {
     if !Seen("SpPick")
         throw Error("Waiting for the Speed Raid picker.")
-    f := SpFrame(248,194,1021,536)
+    f := SpFrame(248,193,1024,537)
     rows := SpRows(f)
     if !rows.Length
         throw Error("Cannot locate a Speed Raid portrait row.")
@@ -3556,6 +3731,8 @@ SpChoose(s) {
             if IsObject(bar) && bar.bottom < 525
                 throw Error("Could not confirm the bottom of the character list.")
         }
+        if IsObject(bar)
+            WriteLog("Speed Raid  |  scanning roster from the bottom")
         p.positioned := true
     }
     loop 65 {
@@ -3568,6 +3745,7 @@ SpChoose(s) {
             if !IsObject(again) || again.key != pick.key || Abs(again.y-pick.y)>3
                 throw Error("The character list is still moving.")
             p.pick := again
+            WriteLog("Speed Raid  |  found available portrait at " again.x ", " again.y)
             ; Use three short clicks, each with fresh hover motion. Recheck
             ; the selector and cursor immediately before every mouse-down.
             for step, offset in [-3,3,0] {
@@ -3577,16 +3755,22 @@ SpChoose(s) {
             WaitMs(170)
             return "clicked"
         }
-        if !IsObject(bar) || bar.top <= 201
+        if !IsObject(bar) {
+            WaitMs(240)
+            bar := SpReadThumb()
+            if !IsObject(bar)
+                throw Error("Speed Raid scrollbar unclear. Cannot confirm the top of the roster.")
+        }
+        if bar.top <= 210
             return "empty"
         old := bar
         SpDrag(old,false)
         bar := SpReadThumb()
-        if IsObject(bar) && bar.top >= old.top-1 {
+        if IsObject(bar) && bar.top > 210 && bar.top >= old.top-1 {
             SpWheel(985,368,"WheelUp",1)
             bar := SpReadThumb()
         }
-        if !IsObject(bar) || bar.top >= old.top || old.top-bar.top > old.len*0.59+1
+        if !IsObject(bar) || (bar.top > 210 && bar.top >= old.top) || old.top-bar.top > old.len*0.59+1
             throw Error("Could not verify the character scroll distance.")
     }
     throw Error("Speed Raid roster search timed out.")
@@ -3754,7 +3938,102 @@ BagButton(f) {
     return -1
 }
 
-SpHaveBag() => BagButton(SpFrame(575,105,755,155)) >= 0
+; Find the white X and verify both diagonals, the gaps between them,
+; and the loadout button on the same normalized frame. No name matching.
+BagWhite(f,x,y) {
+    c := ImageRGB(f,x,y)
+    return Min(c>>16,(c>>8)&255,c&255) >= 148
+}
+
+BagCross(f,x,y) {
+    if !BagWhite(f,x,y) || BagWhite(f,x-7,y) || BagWhite(f,x+7,y)
+        || BagWhite(f,x,y-7) || BagWhite(f,x,y+7)
+        return false
+    for sign in [-1,1] {
+        for side in [-1,1] {
+            count := 0
+            for d in [4,6,8] {
+                xx := x+d*side, yy := y+d*sign
+                if BagWhite(f,xx,yy) || BagWhite(f,xx,yy-1) || BagWhite(f,xx,yy+1)
+                    count += 1
+            }
+            if count < 2
+                return false
+        }
+    }
+    return true
+}
+
+BagStrip(f,x,y) {
+    lit := 0, dark := 0
+    for dx in [-52,-44,-25,0,25,44,52] {
+        c := ImageRGB(f,x+dx,y), r := c>>16, g := (c>>8)&255, b := c&255
+        if r > 202 && g >= 48 && g < 173 && b < 144 && r-g > 63
+            lit += 1
+        else if r >= 32 && r <= 97 && g < 86 && b < 94 && r-g >= 5 && r >= b
+            dark += 1
+    }
+    return lit >= 5 ? 1 : (dark >= 5 ? 0 : -1)
+}
+
+BagLocate(f) {
+    if f.matches.Has("bagAnchor")
+        return f.matches["bagAnchor"]
+    hit := 0
+    for dy in ScanOrder(32,1) {
+        for dx in ScanOrder(24,1) {
+            if !BagCross(f,745+dx,103+dy)
+                continue
+            ; Accommodate slightly different button widths and HUD insets.
+            for offset in [0,4,-4,8,-8,12,-12] {
+                x := 499+Round(dx*0.08), y := 100+dy+offset
+                state := BagStrip(f,x,y-10)
+                if state < 0 || BagStrip(f,x,y+10) != state
+                    continue
+                if BagStrip(f,x,y-18) = state || BagStrip(f,x,y+18) = state
+                    continue
+                ink := 0, tip := 0
+                for sy in [-4,-2,0,2,4] {
+                    loop 51 {
+                        xx := x-52+2*A_Index
+                        if BagWhite(f,xx,y+sy) {
+                            ink += 1
+                            if xx >= x+10
+                                tip += 1
+                        }
+                    }
+                }
+                if ink < 8 || tip < 3
+                    continue
+                hit := {x:x,y:y,closeX:745+dx,closeY:103+dy,state:state}
+                break
+            }
+            if hit
+                break
+        }
+        if hit
+            break
+    }
+    f.matches["bagAnchor"] := hit
+    return hit
+}
+
+BagAim(source,x,y,&tx,&ty) {
+    b := BagLocate(GameImage())
+    if !b
+        return true
+    unit := gameView.cw/960
+    if x = 995 {
+        tx := gameView.x+Round(b.closeX*unit)
+        ty := gameView.y+Round(b.closeY*unit)
+    } else if x = 662 || InStr(source,"@BagRow") = 1 {
+        tx := gameView.x+Round((x = 662 ? b.x : b.x+54)*unit)
+        ty := gameView.y+Round((b.y+(x = 662 ? 0 : 44+(y-192)*0.75))*unit)
+    }
+    return true
+}
+
+SpHaveBag() => IsObject(BagLocate(GameImage())) || BagButton(SpFrame(575,105,755,155)) >= 0
 
 ; Search for the ACTIVE label within a row. Require orange bands both
 ; above and below white lettering so a hovered portrait is not a badge.
@@ -3800,8 +4079,20 @@ BagPencil(f,center) {
 ; A closed dropdown is independent of the selected inventory tab.
 ; An open list needs two edit icons and exactly one ACTIVE badge.
 BagSelection() {
-    f := SpFrame(575,100,950,385)
-    buttonState := BagButton(f)
+    b := BagLocate(GameImage())
+    if b {
+        if !b.state
+            return 0
+        ; Translate the badge and pencil checks with the measured dropdown.
+        f := SpFrame(565,55,972,462)
+        f.factor := gameView.cw/1280
+        f.ox := gameView.x+(b.x-499)*gameView.cw/960
+        f.oy := gameView.y+(b.y-100)*gameView.cw/960
+        buttonState := 1
+    } else {
+        f := SpFrame(575,100,950,385)
+        buttonState := BagButton(f)
+    }
     if buttonState <= 0
         return buttonState
     active := 0, pencils := 0
@@ -3853,7 +4144,7 @@ SpBagStep(p,restore) {
             return
         }
         if p.tries = 4 || p.tries = 12
-            WriteLog("Looking for the loadout arrow at the top of the Bag.")
+            WriteLog("Bag dropdown not detected. Open the loadout list and use Tests > Check screen.")
         WaitMs(350)
         return
     }
@@ -3917,7 +4208,7 @@ LoadoutStep(s) {
         p.tries += 1
         if p.tries > 24 {
             ; A missed reading is recoverable. Refresh a recognized Bag and
-            ; recheck the same row without advancing to PLAY or pausing F8.
+            ; recheck the same row without advancing to PLAY or pausing F1.
             FailureAlert("Loadout switching could not be verified. Retrying.")
             Status(p.mode "  |  retrying Loadout " p.target " in 3s")
             if SpHaveBag()
@@ -4402,7 +4693,7 @@ SpStep(s) {
     ; An interrupted Leave can resume after the popup is already gone.
     if p.result && IsObject(s.data.png) && !s.data.reported
         ScreenshotReport(s.data)
-    ; A slow teleport may overtake the fallback selection, including after F2.
+    ; A slow teleport may overtake the fallback selection, including after F3.
     if (p.phase = "pick" || p.phase = "start") && p.previousSend && !Seen("SpPick") {
         p.sent := p.previousSend, p.pick := p.failed, p.phase := "loading"
     }
@@ -6698,7 +6989,7 @@ DigitPatterns() {
 ; The dashboard is a DWM thumbnail host. Roblox keeps its own window,
 ; input focus, resolution and camera. No game actions use preview pixels.
 ; Public releases only. No tokens, local settings, webhook or screenshot data.
-; Publish a stable tag such as v1.03 with Atherls-Macro-1.03.ahk as a release asset.
+; Publish a stable tag such as v1.04 with Atherls-Macro-1.04.ahk as a release asset.
 ; Decimal numbering, so 1.09 < 1.1 = 1.10 < 1.11. Reject unexpected formats.
 BuildRank(value) {
     if !RegExMatch(value,"^(0|[1-9][0-9]{0,4})\.([0-9]{1,6})\z",&parts)
@@ -7413,11 +7704,11 @@ ExplainSetting(topic,*) {
 HelpText(topic) {
     switch topic {
         case "Check screen":
-            return "Show PLAY, the mode menu, Group Finder, the raid badge or raid results in Roblox and click Check screen. It reads two frames without clicking. The Raid target is in Roblox client coordinates. For best results use 1920 x 1080. Other aspect ratios and UI scales may change the layout."
+            return "Show the Bag with its loadout list open, PLAY, the mode menu, Group Finder, the raid badge or raid results in Roblox and click Check screen. It reads two frames without clicking. The Raid target is in Roblox client coordinates. For best results use 1920 x 1080. Other aspect ratios and UI scales may change the layout."
         case "Updates":
             return "Checks public GitHub releases at startup and every six hours while idle. You can decline and use Check for updates later. Installation needs a writable folder and a normal Windows account. The old script is kept as a .bak beside your file. To roll back, close the macro and rename the backup to end in .ahk."
         case "Hourly rotation","Play between raids":
-            return "Start in the main lobby. The macro joins an hourly Raid during the first ten minutes of the hour. A ready Speed Raid runs next. Between raids, choose Infinite for in-game Auto or Dimensions for a recorded route.`n`nClick Start hourly loop to keep playing. Stop run ends the loop."
+            return "Start in the lobby or during Infinite. Keep Auto and the timer visible. The macro joins an hourly Raid during the first ten minutes of the hour. A ready Speed Raid runs next. Between raids, choose Infinite for in-game Auto or Dimensions for a recorded route.`n`nClick Start hourly loop to keep playing. Stop run ends the loop."
         case "Daily Raid Challenge":
             return "Turn this on to check the daily challenge from the lobby. It only starts when the reward looks available. The entry is saved when Start is pressed. The daily check resets at midnight UTC, usually 7 PM EST.`n`nThe challenge uses your Raid loadout unless you choose another one in Loadouts."
         case "Between raids":
@@ -7427,7 +7718,7 @@ HelpText(topic) {
         case "Stop replaying Dimensions at":
             return "Select :55, :57 or :59. After that minute, the macro finishes the current fight and chooses Leave instead of Replay. Your character is never reset here.`n`nPick an earlier minute if your route takes longer."
         case "Reset interval":
-            return "Enter the number of seconds between the starts of reset attempts, then click Save. Try 30 first.`n`nThe macro sends Escape, R and Enter up to three times while waiting for results. Finish Infinite starts this early. Continue Infinite attaches to a battle already in progress."
+            return "Enter the number of seconds between the starts of reset attempts, then click Save. Try 30 first.`n`nThe macro sends Escape, R and Enter up to three times while waiting for results. Finish Infinite starts this early. Start hourly loop also picks up an active Infinite battle."
         case "Hourly raid":
             return "First Easy uses the original top listing. Pick a specific raid to search Group Finder for its Easy button instead. If the macro cannot confirm that raid, it pauses after two searches. Stop the run to change your choice. Speed Raid and the Daily Raid Challenge are separate."
         case "Raid and recovery":
@@ -7455,7 +7746,7 @@ HelpText(topic) {
         case "Share recordings":
             return "To share, choose a saved slot and click Export. Send the .adr file along with your team and starting view.`n`nTo use one, select a slot, click Import and review the map and difficulty. Use Join and replay once from the lobby to test it. Only load files you trust. Never run a script somebody sends as a recording."
         case "Record a run","Record a Dimension":
-            return "Choose the map, difficulty and slot first. Turn off Auto Play, Auto Retry and Shift Lock. From the lobby, choose Join and record. If already inside, choose Record here.`n`nWait for REC. Play only the fight. Recording ends at rewards. Match your original camera when replaying."
+            return "Choose the map, difficulty and slot first. Turn off Auto Play, Auto Retry and Shift Lock. From the lobby, choose Join and record. If already inside, choose Record here or F4. This skips timer detection.`n`nWait for REC. Play only the fight. Rewards, F9 or F2 finish and save. Match your original camera when replaying."
         case "Automatic reports":
             return "Results save a cropped reward image per mode. A saved webhook also receives the session report. Failure alerts are separate and optional. Check the process log for delivery errors."
         case "Discord webhook":
@@ -7472,10 +7763,10 @@ HelpText(topic) {
             return "In a Raid or Infinite, use the Auto check to turn on Auto if needed. In a Dimension, Replay recording once plays the selected combat route from your current position."
         case "Setup checks":
             return "Check screen reads the game without clicking. You can also test your webhook, rejoin link or loadouts. No hourly loop is started."
-        case "Start in the lobby":
+        case "Starting the loop":
             return "Use 1920 x 1080 when possible. Other sizes from 960 x 540 are experimental. Try Check screen in Tests. Close game menus and turn off Auto Retry. Webhooks includes automatic panel closing and refocus settings. Pick your activity in Modes, then click Start hourly loop."
         case "Manage a run","Quick actions":
-            return "Start hourly loop repeats until you stop it. A one-run test ends after one activity. Restore a minimized panel to pause. On a second screen, click Pause. Then choose Resume or Stop run.`n`nFinish Infinite starts the reset sequence early. Continue Infinite in Modes checks for a live fight."
+            return "Start hourly loop repeats until you stop it. A one-run test ends after one activity. Restore a minimized panel to pause. On a second screen, click Pause. Then choose Resume or Stop run.`n`nFinish Infinite starts the reset sequence early. F1 checks for an active fight before opening the lobby."
         case "Community":
             return "Join the Discord server for updates and help. To share a route, export it from Dimensions and post just the .adr file. Never post your webhook or settings file."
         case "Creator links":
@@ -7553,7 +7844,7 @@ BuildPages() {
     controls["gapSave"] := PgButton(p,828,311,138,"Save",ApplyInterval.Bind(true),true)
     controls["editRoute"] := PgButton(p,618,311,348,"Map, difficulty and recorder",SelectPage.Bind("Dimensions"),true)
     controls["fillerHelp"] := PgText(p,618,373,"")
-    controls["continueInf"] := PgButton(p,618,422,348,"Continue Infinite",ContinueInfinite)
+    controls["pickupHint"] := PgText(p,618,422,"Start also detects active Infinite runs.")
     controls["dimHint"] := PgText(p,618,425,"Finish the last run, then leave.")
     controls["fillerMain"] := PgButton(p,618,482,348,"",SelectPage.Bind("Loadouts"))
     Pane(p,1014,"03","Raid and recovery")
@@ -7681,7 +7972,7 @@ BuildPages() {
     PgText(p,1014,483,"Click Equip now to test a loadout.")
 
     p := "Guide"
-    Pane(p,222,"01","Start in the lobby")
+    Pane(p,222,"01","Starting the loop")
     PgText(p,222,168,"Open Anime Dimensions.",true)
     PgText(p,222,211,"1920 x 1080 works best. Try Tests.")
     PgText(p,222,246,"Turn off Auto Retry and Shift Lock.")
@@ -7693,21 +7984,21 @@ BuildPages() {
 
     Pane(p,618,"02","Manage a run")
     PgText(p,618,168,"The loop repeats until you stop it.",true)
-    PgText(p,618,211,"Restore the panel or click Pause.")
-    PgText(p,618,246,"Click Resume or Stop run.")
+    PgText(p,618,211,"F1 start   /   F2 stop   /   F3 pause")
+    PgText(p,618,246,"F3 resumes. F5 restarts when idle.")
     PgText(p,618,281,"Only change resolution while paused.")
     PgText(p,618,337,"Playing Infinite?",true)
-    PgText(p,618,380,"Click Finish Infinite to start resets.")
-    PgText(p,618,415,"Use Continue Infinite mid-fight.")
+    PgText(p,618,380,"F7 starts Infinite resets early.")
+    PgText(p,618,415,"F1 picks up an active Infinite run.")
     PgButton(p,618,475,348,"Open tests",SelectPage.Bind("Tests"))
 
     Pane(p,1014,"03","Record a Dimension")
     PgText(p,1014,168,"Pick a map, difficulty and slot.",true)
     PgText(p,1014,211,"Turn off Auto Play and Shift Lock.")
     PgText(p,1014,246,"In the lobby, click Join and record.")
-    PgText(p,1014,281,"Already inside? Click Record here.")
+    PgText(p,1014,281,"Inside? F4 records without a timer.")
     PgText(p,1014,337,"Start playing when REC appears.",true)
-    PgText(p,1014,380,"The recording saves at the end.")
+    PgText(p,1014,380,"Auto-save at rewards or F9 to save.")
     PgText(p,1014,415,"Use the same camera angle to replay.")
     PgButton(p,1014,475,348,"Open Dimensions",SelectPage.Bind("Dimensions"))
 
@@ -7732,6 +8023,7 @@ BuildPages() {
     PgText(p,1014,226,"Settings and recordings stay on this PC.")
     PgButton(p,1014,325,348,"Open recordings folder",OpenRouteFolder)
     PgButton(p,1014,389,348,"Open setup guide",SelectPage.Bind("Guide"))
+    PgButton(p,1014,453,348,"Restart macro  /  F5",RestartPanel)
 }
 
 SelectPage(label, *) {
@@ -7876,7 +8168,7 @@ ToggleAntiAfk(*) {
 
 SpTest(*) {
     if !running && !uiBusy
-        SetTimer RunLoop.Bind(false,true,false,true), -1
+        SetTimer RunLoop.Bind(false,true,true), -1
 }
 
 SpToggle(which,*) {
@@ -8332,7 +8624,7 @@ HideStatus() {
 }
 
 DrawStatus(tick) {
-    if !running || cancelled || !vista.overlay || vista.quiet || !gameWindow || !WinActive("ahk_id " gameWindow) {
+    if IsObject(recCard) || !running || cancelled || !vista.overlay || vista.quiet || !gameWindow || !WinActive("ahk_id " gameWindow) {
         HideStatus()
         return
     }
@@ -8444,7 +8736,7 @@ StartFromPanel(hourly, *) {
     if running || uiBusy
         return
     if !WinExist("ahk_exe RobloxPlayerBeta.exe") {
-        WriteLog("Open Roblox and join the main lobby first.")
+        WriteLog("Open Roblox and enter Anime Dimensions first.")
         return
     }
     RunLoop(hourly, true)
@@ -8540,7 +8832,7 @@ ShowFiller() {
     controls["fillerHelp"].Text := maps ? (FileExist(RouteFile()) ? "Recording saved for this slot." : "Record a run in Dimensions first.") : "Resets run in groups of three."
     controls["raidMain"].Text := "Raid   /   " PresetTitle("Raid")
     controls["fillerMain"].Text := filler "   /   " PresetTitle(filler)
-    for key in ["gapEdit","gapSave","continueInf"]
+    for key in ["gapEdit","gapSave","pickupHint"]
         controls[key].Visible := !maps && selectedPage = "Modes"
     for key in ["editRoute","dimHint"]
         controls[key].Visible := maps && selectedPage = "Modes"
@@ -8584,8 +8876,8 @@ BuildDungeonPages() {
     PgText(p,1014,162,"From the main lobby",true)
     PgButton(p,1014,208,348,"Join and record",DungeonTask.Bind("joinRec",true),true)
     PgText(p,1014,265,"Wait for REC, then play the fight.")
-    PgText(p,1014,297,"The recording saves at the end.")
-    PgText(p,1014,329,"Open this panel to save early.")
+    PgText(p,1014,297,"Auto-save at rewards or F9 to save.")
+    PgText(p,1014,329,"F4 records without a timer check.")
     PgText(p,1014,385,"Already inside this Dimension?",true)
     PgButton(p,1014,428,169,"Record here",DungeonTask.Bind("rec",true))
     PgButton(p,1193,428,169,"Replay once",DungeonTask.Bind("play",true))
@@ -8610,7 +8902,7 @@ DimPaintChoices() {
         btn.Visible := true
         btn.Redraw()
     }
-    controls["diffNote"].Text := choices.Length = 3 ? "Nightmare requires a matching button."
+    controls["diffNote"].Text := choices.Length = 3 ? "Easy, Hard, Nightmare from top to bottom."
         : (choices.Length = 2 ? "Easy or Nightmare on this map." : "Nightmare is the only difficulty.")
     controls["setDimFiller"].Text := filler = "Dimensions" ? "Selected for the hourly loop" : "Use Dimensions in the hourly loop"
     canImport := DimIndex() <= 8 && FileExist(OldRouteFile()) && !FileExist(RouteFile())
@@ -8778,7 +9070,7 @@ SetActionArea() {
     controls["primary"].Enabled := true
     switch selectedPage {
         case "Dashboard":
-            top := "Start hourly loop", bottom := "Display settings", hint := "Start in the main lobby."
+            top := "Start hourly loop", bottom := "Display settings", hint := "Start in the lobby or during Infinite."
         case "Dimensions":
             top := "Join only", bottom := "Join and replay once", hint := "Start in the main lobby."
         case "Tests":
@@ -8787,7 +9079,7 @@ SetActionArea() {
             top := "Start hourly loop", bottom := filler = "Dimensions" ? "Run a Dimension once" : "Run Infinite once"
             hint := "The loop repeats until you stop it."
         default:
-            top := "Start hourly loop", bottom := "Open tests", hint := "Start the loop in the main lobby."
+            top := "Start hourly loop", bottom := "Open tests", hint := "Start in the lobby or during Infinite."
     }
     controls["primary"].Text := top
     controls["secondary"].Text := bottom
@@ -9046,28 +9338,82 @@ RouteGuard() {
     }
 }
 
-CountdownRoute(label) {
-    Expect("DungeonHUD",3500)
+RestartPanel(*) {
+    if running || uiBusy || capturing {
+        WriteLog("Stop the run or finish the current task before restarting.")
+        return
+    }
+    if !KeyWait("F5","T3") || running || uiBusy || capturing
+        return
+    Reload()
+}
+
+HideRecordBanner(*) {
+    global recCard
+    if IsObject(recCard)
+        try recCard.Destroy()
+    recCard := 0
+    ToolTip(,,,17)
+}
+
+RecordBanner(title,detail,brief := false) {
+    global recCard
+    SetTimer HideRecordBanner,0
+    try {
+        if !IsObject(recCard) {
+            HideStatus()
+            g := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale +E0x08080020")
+            g.BackColor := "191922"
+            g.SetFont("s" Max(7,Round(12*96/A_ScreenDPI)) " Bold cFF9DB0","Segoe UI")
+            g.AddText("vHeadline x14 y7 w338 h24",title)
+            g.SetFont("s" Max(7,Round(10*96/A_ScreenDPI)) " Norm cF4F4F8","Segoe UI")
+            g.AddText("vDetail x14 y33 w338 h22",detail)
+            recCard := g
+        }
+        recCard["Headline"].Text := title
+        recCard["Detail"].Text := detail
+        WinGetClientPos(&left,&top,,,"ahk_id " gameWindow)
+        recCard.Show("NA x" (left+16) " y" (top+60) " w366 h62")
+        WinSetTransparent(245,"ahk_id " recCard.Hwnd)
+    } catch {
+        HideRecordBanner()
+        ToolTip(title "`n" detail,16,60,17)
+    }
+    if brief
+        SetTimer HideRecordBanner,-2800
+}
+
+CountdownRoute(label,manual := false,recording := false) {
+    if !manual {
+        deadline := RouteClock()+3500
+        while !DimBattle() {
+            if RouteClock() >= deadline
+                throw Error("Dimension timer not visible.")
+            WaitMs(150)
+        }
+    }
     loop 3 {
+        if recording
+            RecordBanner("Get ready   /   " (4-A_Index),RouteTitle())
         Status(label " in " (4-A_Index))
         WaitMs(1000)
     }
     RouteGuard()
-    if !DimBattle()
-        throw Error("Dimension timer not visible.")
+    if !manual && !DimBattle()
+        throw Error("Dimension timer not visible. Try F4 inside the fight.")
     for key in gameKeys
         if GetKeyState(key,"P")
             throw Error("Release game controls before starting.")
 }
 
-CaptureRoute() {
+CaptureRoute(manual) {
     global capturing, finishRoute
-    CountdownRoute("Record " RouteTitle())
+    CountdownRoute("Record " RouteTitle(),manual,true)
     states := [], events := []
     for key in gameKeys
         states.Push(false)
     finishRoute := false
-    started := RouteClock(), checkAt := 0, misses := 0
+    started := RouteClock(), checkAt := 0, rewards := 0, shown := -1
     vista.recStart := started
     capturing := true, openedPanel := false
     try {
@@ -9080,14 +9426,14 @@ CaptureRoute() {
             if finishRoute || t >= 1200000 || events.Length >= 149950
                 break
             if t >= checkAt {
-                if Seen("Rewards") {
-                    WriteLog("Rewards detected. Saving combat inputs.")
+                rewards := Seen("Rewards") ? rewards+1 : 0
+                if rewards >= 2 {
+                    WriteLog("Rewards confirmed. Saving combat inputs.")
                     break
                 }
-                misses := Seen("DungeonHUD") ? 0 : misses+1
-                if misses >= 3 {
-                    WriteLog("Dungeon timer hidden. Ending the recording.")
-                    break
+                if shown != t//1000 {
+                    shown := t//1000
+                    RecordBanner(Format("REC   {:02}:{:02}     /     F9 to save",shown//60,Mod(shown,60)),RouteTitle())
                 }
                 checkAt := t + 160
             }
@@ -9123,6 +9469,7 @@ CaptureRoute() {
         capturing := false
         SetActionArea()
         vista.recStart := 0
+        HideRecordBanner()
         HideStatus()
     }
     if openedPanel {
@@ -9131,6 +9478,7 @@ CaptureRoute() {
             return false
     }
     SaveRoute(events,Min(t,1200000))
+    RecordBanner("Recording saved",RouteTitle(),true)
     return true
 }
 
@@ -9191,7 +9539,7 @@ PlayRoute(route, state := 0) {
             if t >= checkAt {
                 if Seen("Rewards")
                     return
-                misses := Seen("DungeonHUD") ? 0 : misses+1
+                misses := (Seen("DungeonHUD") || DimBattle()) ? 0 : misses+1
                 if misses >= 2 {
                     if Seen("Rewards") || LobbyVisible()
                         return
@@ -9291,13 +9639,15 @@ DungeonTask(task, fromPanel := true, *) {
                 stayInGame := true
                 WriteLog("Dimension ready. Open Dimensions to record or replay.")
             case "joinRec", "rec":
-                if CaptureRoute() && WinActive("ahk_id " gameWindow)
-                    DimTestCapture(500)
+                if CaptureRoute(task = "rec") && WinActive("ahk_id " gameWindow)
+                    try DimTestCapture(500)
             case "joinPlay", "play":
                 PlayRoute(route)
                 DimTestCapture(12000)
         }
     } catch as err {
+        if task = "rec" || task = "joinRec"
+            RecordBanner("Recording not saved","See the activity log for details.",true)
         WriteLog(err.Message)
     } finally {
         ReleaseGameKeys()
@@ -9450,150 +9800,144 @@ ChooseDifficulty(n,*) {
     WriteLog("Selected " RouteTitle() ".")
 }
 
-; The difficulty buttons are all orange, including the inactive ones. Check
-; both ends and the label width. A long word is Nightmare even on row 1.
-DimRowKind(f,mid) {
-    edges := 0
-    for dy in [-5,0,5] {
-        if OrangeButton(SpColor(f,470,mid+dy)) && OrangeButton(SpColor(f,587,mid+dy))
-            edges += 1
-    }
-    if edges < 2
-        return ""
-    white := 0, left := 610, right := 450
-    loop 23 {
-        y := mid-13+A_Index
-        loop 113 {
-            x := 473+A_Index
-            c := SpColor(f,x,y)
-            if (c>>16) >= 203 && ((c>>8)&255) >= 204 && (c&255) >= 185 {
-                white += 1
-                left := Min(left,x), right := Max(right,x)
+; Detect the orange ends of each button, not the translated label.
+; A missing or clipped option must not renumber the remaining choices.
+DimRows() {
+    f := GameImage(), rows := [], start := 0
+    loop 94 {
+        y := 281+A_Index, hits := 0
+        for x in [351,354,357,440,444,447] {
+            c := ImageRGB(f,x,y), r := c>>16, g := (c>>8)&255, b := c&255
+            if r > 201 && g > 40 && g < 196 && r-g > 41 && b < 148
+                hits += 1
+        }
+        if hits >= 4 {
+            if !start
+                start := y
+        } else if start {
+            h := y-start
+            if h >= 6 {
+                if h < 13 || h > 26 || Abs(start-(295+28*rows.Length)) > 7
+                    return []
+                rows.Push(Round(((start+y-1)/2)/0.75-0.5))
             }
+            start := 0
         }
     }
-    span := right-left+1
-    if white < 25 || Abs((left+right)/2-530) > 9
-        return ""
-    if span >= 57 && span <= 112
-        return "long"
-    return span >= 21 && span <= 49 ? "short" : ""
+    if start || rows.Length != DimChoices(DimIndex()).Length
+        return []
+    return rows
 }
 
-DimRowTarget() {
-    f := SpFrame(458,386,603,491)
-    i := DimIndex()
-    top := DimRowKind(f,404)
-    if i > 8
-        return top = "long" && dimDifficulty = "Nightmare" ? 404 : 0
-    if top != "short"
-        return 0
-    second := DimRowKind(f,441)
-    if dimDifficulty = "Easy"
-        return 404
-    if dimDifficulty = "Hard"
-        return i <= 4 && second = "short" ? 441 : 0
-    if second = "long"
-        return 441
-    return i <= 4 && second = "short" && DimRowKind(f,478) = "long" ? 478 : 0
+; Fingerprint just the gold selection under the level. Compare the same
+; label across frames without assuming a script, spelling or word length.
+DimStamp() {
+    f := GameImage(), ink := [], count := 0
+    loop 14 {
+        y := 204+A_Index
+        loop 102 {
+            c := ImageRGB(f,534+A_Index,y)
+            r := c>>16, g := (c>>8)&255, b := c&255
+            bit := r >= 160 && g >= 109 && r-b >= 36 && r-g >= 6 && g-b >= 10
+            ink.Push(bit)
+            count += bit
+        }
+    }
+    return count >= 10 && count <= 650 ? {ink:ink,count:count} : 0
 }
 
-; The gold selection under the level is right-aligned. Nightmare spans much
-; more of the line. For the two short labels, Easy has a descending y and
-; Hard has a tall final d. Ignore level text and do not infer from Hardcore.
-DimHeader() {
-    f := SpFrame(753,265,854,294)
-    left := 860, right := 0, count := 0
-    firstTop := 300, firstBottom := 0, lastTop := 300, lastBottom := 0
-    loop 29 {
-        y := 264+A_Index
-        loop 101 {
-            x := 752+A_Index
-            c := SpColor(f,x,y), r := c>>16, g := (c>>8)&255, b := c&255
-            if r < 170 || g < 121 || r-b < 40 || r-g < 8 || g-b < 12
-                continue
-            count += 1
-            left := Min(left,x), right := Max(right,x)
-        }
-    }
-    span := right-left+1
-    if count < 28 || right < 835 || right > 851
-        return ""
-    if span >= 54 && span <= 94
-        return "Nightmare"
-    if span < 21 || span > 45
-        return ""
-    if DimIndex() > 4
-        return "Easy"
-    loop 29 {
-        y := 264+A_Index
-        loop 9 {
-            offset := A_Index-1
-            for k, x in [left+offset,right-offset] {
-                c := SpColor(f,x,y), r := c>>16, g := (c>>8)&255, b := c&255
-                if r < 170 || g < 121 || r-b < 40 || r-g < 8 || g-b < 12
-                    continue
-                if k = 1 {
-                    firstTop := Min(firstTop,y), firstBottom := Max(firstBottom,y)
-                } else {
-                    lastTop := Min(lastTop,y), lastBottom := Max(lastBottom,y)
-                }
-            }
-        }
-    }
-    if firstBottom-firstTop < 5 || lastBottom-lastTop < 5
-        return ""
-    if lastBottom >= firstBottom+2 || (lastTop >= firstTop+2 && lastBottom > firstBottom)
-        return "Easy"
-    if lastTop <= firstTop+1 && lastBottom <= firstBottom+1
-        return "Hard"
-    return ""
+DimDifference(a,b) {
+    if !a || !b
+        return -1
+    diff := 0
+    for i, bit in a.ink
+        diff += (bit != b.ink[i])
+    return diff/(a.count+b.count)
+}
+
+DimSame(a,b) {
+    delta := DimDifference(a,b)
+    return delta >= 0 && delta <= 0.13
 }
 
 DimCheckDifficulty() {
-    if !Seen("DungeonSetup") || DimHeader() != dimDifficulty
+    v := dimVerified
+    if !v || v.name != dungeonName || v.level != dimDifficulty || !Seen("DungeonSetup")
         return false
-    ; An event can disappear or change. Check the setup artwork too, before creating a party.
-    return dungeonName != "Christmas" || ChristmasPanel(GameImage())
+    if dungeonName = "Christmas" && !ChristmasPanel(GameImage())
+        return false
+    rows := DimRows()
+    return rows.Length && Abs(rows[v.index]-v.y) <= 4 && DimSame(v.stamp,DimStamp())
+}
+
+DimPressRow(index,rows) {
+    fresh := DimRows()
+    if !fresh.Length || Abs(fresh[index]-rows[index]) > 4 || !Seen("DungeonSetup")
+        return 0
+    if !SpClick("DungeonSetup",528,fresh[index],380,index)
+        return 0
+    Guard()
+    MouseMove SpX(675),SpY(352),0
+    WaitMs(170)
+    if !Seen("DungeonSetup")
+        return 0
+    stamp := DimStamp()
+    WaitMs(160)
+    return Seen("DungeonSetup") && DimSame(stamp,DimStamp()) ? stamp : 0
 }
 
 DimPickDifficulty() {
-    Status(dungeonName "  |  checking " dimDifficulty " difficulty")
-    ; Clear item tooltips before reading the rows. All clicks stay inside Roblox.
+    global dimVerified
+    dimVerified := 0
+    choices := DimChoices(DimIndex()), index := 0
+    for n, level in choices {
+        if level = dimDifficulty
+            index := n
+    }
+    if !index
+        throw Error("Difficulty unavailable for this map.")
+    Status(dungeonName "  |  checking " dimDifficulty " by button position")
     Guard()
-    MouseMove SpPx(675), SpPx(352), 0
+    MouseMove SpX(675),SpY(352),0
     WaitMs(220)
-    found := false
-    loop 4 {
-        attempt := A_Index
+    loop 3 {
         if !Seen("DungeonSetup")
             throw Error("Dimension settings closed before difficulty was confirmed.")
-        y := DimRowTarget()
-        if !y {
-            WaitMs(300)
+        rows := DimRows()
+        WaitMs(170)
+        fresh := DimRows()
+        if !rows.Length || !fresh.Length || Abs(rows[index]-fresh[index]) > 4
             continue
-        }
-        found := true
-        if !DimCheckDifficulty() {
-            WriteLog("Selecting " dimDifficulty "  |  row " ((y-404)//37+1))
-            if !SpClick("DungeonSetup",480,y,400,attempt)
+        initial := DimStamp()
+        if !initial
+            continue
+        if choices.Length = 1 {
+            finalStamp := initial
+        } else {
+            finalStamp := DimPressRow(index,rows)
+            if !finalStamp
                 continue
-            Guard()
-            MouseMove SpPx(675), SpPx(352), 0
-            WaitMs(160)
+            ; Already selected and ignored clicks look identical. Switch
+            ; briefly to another row, then require the original label back.
+            if DimSame(initial,finalStamp) {
+                alternate := DimPressRow(index = 1 ? 2 : 1,rows)
+                if DimDifference(initial,alternate) < 0.22
+                    continue
+                finalStamp := DimPressRow(index,rows)
+                if !DimSame(initial,finalStamp)
+                    continue
+            } else if DimDifference(initial,finalStamp) < 0.22
+                continue
         }
+        dimVerified := {name:dungeonName,level:dimDifficulty,index:index,y:rows[index],stamp:finalStamp}
+        WaitMs(170)
         if DimCheckDifficulty() {
-            WaitMs(150)
-            if DimCheckDifficulty() {
-                WriteLog(dungeonName "  |  " dimDifficulty " confirmed")
-                return
-            }
+            WriteLog(dungeonName "  |  " dimDifficulty " confirmed on row " index " of " rows.Length)
+            return
         }
-        WaitMs(300)
+        dimVerified := 0
     }
-    if !found
-        throw Error(dungeonName "  |  No matching " dimDifficulty " button. Check the available difficulties.")
-    throw Error(dungeonName "  |  Could not confirm " dimDifficulty " under the level. Party not created.")
+    throw Error(dungeonName "  |  Could not verify " choices.Length " difficulty rows and the selected label. Party not created.")
 }
 
 ConfigureDimension() {

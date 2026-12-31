@@ -1,0 +1,54 @@
+name: Windows checks
+on:
+  push:
+    branches: ['checks/v1.04']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.35/AutoHotkey_2.0.35.zip' -OutFile ahk.zip
+          if ((Get-FileHash ahk.zip).Hash -ne 'd7f5b40cfadcdab20cf3f1534d0a27bc7cc1a269731e4c4dad8525ca018f1e45') {throw 'Hash mismatch'}
+          Expand-Archive ahk.zip ahk
+          function Run-Test($params) {
+            $proc = Start-Process .\ahk\AutoHotkey64.exe -ArgumentList $params -NoNewWindow -PassThru
+            if (!$proc.WaitForExit(30000)) { $proc.Kill(); throw 'Timed out' }
+            if ($proc.ExitCode -ne 0) { throw "Exit code $($proc.ExitCode)" }
+          }
+          Run-Test '/ErrorStdOut=UTF-8 /validate release\Atherls-Macro.ahk'
+          $test = @'
+              gameWindow := desk.Hwnd
+              RecordBanner("REC","Test")
+              if !IsObject(recCard) || recCard["Headline"].Text != "REC"
+                  throw Error("Banner")
+              HideRecordBanner()
+              f := {buf:Buffer(960*540*4,0)}
+              if ShiftedTimer(f)
+                  throw Error("Blank")
+              for i,pt in patterns["DungeonHUD"] {
+                  if i >= 3
+                      NumPut("UInt",pt[3],f.buf,4*((Floor((pt[2]+0.5)*5/3)-8)*960+Floor((pt[1]+0.5)*5/3)+12))
+              }
+              if ShiftedTimer(f)
+                  throw Error("Missing digits")
+              loop 8
+                  NumPut("UInt",0xFFFFFF,f.buf,4*(470*960+890+2*A_Index))
+              if !ShiftedTimer(f)
+                  throw Error("Shifted timer")
+              routeDir := A_Temp "\test-routes"
+              SaveRoute([[50,3,1,0],[1900,3,0,0]],3000)
+              if LoadRoute(RouteFile()).events.Length != 2
+                  throw Error("Saved events")
+              FileAppend("OK","passed.txt")
+              ExitApp(0)
+          '@
+          (Get-Content release\Atherls-Macro.ahk -Raw).Replace('SetTimer AutoReleaseCheck,-3500',$test).Replace('MsgBox "Could not open the control panel.', 'FileAppend(startupErr.Message " line " startupErr.Line,"*"), ExitApp(1) ; ') | Set-Content smoke.ahk -Encoding utf8BOM
+          Run-Test '/ErrorStdOut=UTF-8 smoke.ahk'
+          if (!(Test-Path passed.txt)) {throw 'Smoke test incomplete'}
