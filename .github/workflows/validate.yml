@@ -46,9 +46,40 @@ jobs:
               SaveRoute([[50,3,1,0],[1900,3,0,0]],3000)
               if LoadRoute(RouteFile()).events.Length != 2
                   throw Error("Saved events")
+              running := true, cancelled := false, fakeStart := 0, fakeTick := 0
+              if !CaptureRoute(true) || LoadRoute(RouteFile()).events.Length != 2 || capturing
+                  throw Error("Manual capture")
+              if fakeTick < 6 || !IsObject(recCard) || recCard["Headline"].Text != "Recording saved"
+                  throw Error("Premature save or no confirmation")
+              HideRecordBanner()
+              fakeStart := 0, fakeTick := 0
+              if !CaptureRoute(false) || !finishRoute || capturing
+                  throw Error("Stop and save")
               FileAppend("OK","passed.txt")
               ExitApp(0)
           '@
           (Get-Content release\Atherls-Macro.ahk -Raw).Replace('SetTimer AutoReleaseCheck,-3500',$test).Replace('MsgBox "Could not open the control panel.', 'FileAppend(startupErr.Message " line " startupErr.Line,"*"), ExitApp(1) ; ') | Set-Content smoke.ahk -Encoding utf8BOM
+          $source = Get-Content smoke.ahk -Raw
+          $i = $source.IndexOf('CountdownRoute(label,')
+          $j = $source.IndexOf('ReleaseGameKeys(*) {',$i)
+          $piece = $source.Substring($i,$j-$i).Replace('RouteGuard()', 'Sleep(1)').Replace('WaitMs(1000)','Sleep(10)').Replace('DimBattle()', 'true').Replace('Seen("Rewards")','FakeRewards(manual)').Replace('GetKeyState(key,"P")','FakeKey(key)')
+          $stub = @'
+          FakeKey(key) {
+              global fakeStart
+              if !capturing
+                  return false
+              if !fakeStart
+                  fakeStart := A_TickCount
+              return key = "w" && A_TickCount-fakeStart < 500
+          }
+          FakeRewards(manual) {
+              global fakeTick
+              fakeTick += 1
+              if fakeTick >= 6 && !manual
+                  RouteStop()
+              return manual && (fakeTick = 2 || fakeTick >= 6)
+          }
+          '@
+          ($source.Replace($source.Substring($i,$j-$i),$piece) + "`r`n" + $stub) | Set-Content smoke.ahk -Encoding utf8BOM
           Run-Test '/ErrorStdOut=UTF-8 smoke.ahk'
           if (!(Test-Path passed.txt)) {throw 'Smoke test incomplete'}
