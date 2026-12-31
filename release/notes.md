@@ -1,17 +1,16 @@
-## Christmas 2026 Dimension
+## Recording Dimensions
+- Already in the fight? Select the map, difficulty and slot, then press F4 in Roblox or click Record here. Manual recording skips timer detection. Wait for REC before moving.
+- Join and record checks for the battle timer even if the HUD has shifted. A hidden timer no longer ends a recording.
+- A separate banner shows the countdown, elapsed time, slot and save confirmation. Recordings save at rewards or when you press F9 or F2. Keep Roblox focused.
 
-- Choose **Dimensions → Christmas 2026 Dimension** to record or replay a run in any of your three slots.
-- Christmas uses Nightmare with Hardcore off. Your Hardcore setting stays saved for other maps.
+## Controls
+- F1 starts the hourly loop. F8 still works.
+- **F2 now stops. Use F3 to pause or resume the hourly loop.**
+- F5 restarts the macro while idle. You can also use About > Restart macro.
+- F7 finishes Infinite early. F9 still stops a run or saves a recording.
 
-## Hourly raid selection
+## Other fixes since v1.03
+- Start checks for an active Infinite run automatically. The separate Continue Infinite button is gone. Improved recovery when switching from Infinite to an hourly raid.
+- Improved Speed Raid character scrolling, Bag loadout detection on smaller windows, and Dimension difficulty selection on translated menus.
 
-- Go to **Modes → Hourly raid** to choose Christmas 2026, Christmas 2021, Divine Guardian, Blue Devil, Sora Sun God, Avenger, Sun Gomi, Tiger, Dual Wielder or Monke.
-- The macro remembers your choice and scrolls Group Finder to find the matching Easy button. If it can’t confirm your raid after two searches, it pauses.
-- Keep **First Easy** for the original behavior. Speed Raids and the Daily Raid Challenge are unchanged.
-- Improved detection of the Join, Create and Group Finder tabs.
-
-## Updating
-
-On v1.01 or v1.02, open **About → Check for updates**. For a first install or v1.00, download **Atherls-Macro-1.03.ahk** under Assets and run it with AutoHotkey v2.
-
-Tested offline against recorded gameplay. Live Roblox testing on Windows is still pending.
+Tested on Windows with AutoHotkey v2.0.35 using simulated inputs and HUD data. Live Roblox gameplay still needs confirmation.
