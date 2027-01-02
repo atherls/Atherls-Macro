@@ -1,10 +1,10 @@
 ﻿#Requires AutoHotkey v2.0
 #SingleInstance Force
 KeyHistory(0)
-macroVersion := "1.05"
-buildLabel := "1.05"
+macroVersion := "1.06"
+buildLabel := "1.06"
 releaseRepo := "atherls/Atherls-Macro"
-updateJob := 0, lastOffered := ""
+updateJob := 0
 gameView := 0
 
 ; Atherls Macro | Dashboard edition
@@ -22,7 +22,7 @@ communityURL := "https://discord.gg/3GA23RjUKz"
 ; Reports include a PNG of the visible rewards. Keep one verified PNG per mode.
 ; Webhooks > Full-screen alerts is opt-in. This sends the entire Roblox monitor
 ; to the saved channel on a run failure. Keep this off on a shared desktop.
-; Reconnect uses Modes > Raid rejoin on a verified error 277 only.
+; Automatic recovery shares the Modes rejoin link. Background updates are silent.
 ; Keep Auto Retry off. Only recognized final amounts count toward totals.
 ; Atherls Macro   /   Anime Dimensions | 1920x1080 preferred | Auto Retry OFF
 ; The Dimensions page records inputs. Tests runs individual checks from buttons.
@@ -33,7 +33,7 @@ communityURL := "https://discord.gg/3GA23RjUKz"
 ; F1 uses Retry for consecutive Dimensions and Infinite runs, then Leave to switch.
 ; Infinite finishes at :57 or :59. A running Speed Raid always finishes.
 ; Dimensions finishes the current run before switching. At :55/:57/:59,
-; Leave replaces Retry at the next rewards screen. Resets apply only to Infinite.
+; At raid cutoff, rejoin from rewards via Modes > Raid rejoin, or Leave if Off.
 ; A Speed Raid becomes due 30 minutes after its last result. If raid preparation
 ; and Speed Raid overlap, keep the pending Speed Raid for after the hourly raid.
 ; Speed Raid tries the lowest available portrait with three hover clicks.
@@ -181,33 +181,180 @@ gameKeys := ["RButton","LButton","w","a","s","d","Space","LShift","1","2","3","4
 OnExit(ReleaseGameKeys)
 OnExit(ReleaseActivityW)
 try {
+    shortcuts := ShortcutSettings()
     MakeDashboard()
+    LoadShortcuts()
     SetTimer AutoReleaseCheck,-3500
 } catch as startupErr {
     MsgBox "Could not open the control panel. Line " startupErr.Line "`n" startupErr.Message, "Atherls Macro"
     ExitApp()
 }
 
-#HotIf !running
-^F10::EditDiscord()
-#HotIf
+return
 
-#HotIf WinActive("ahk_exe RobloxPlayerBeta.exe")
-F4::DungeonTask("rec",false)
-F1::RunLoop(true)
-#HotIf IsObject(rotation) && WinActive("ahk_exe RobloxPlayerBeta.exe")
-F3::ToggleRun()
-F7::FinishEarly()
-#HotIf (WinActive("ahk_exe RobloxPlayerBeta.exe") || (IsObject(desk) && WinActive("ahk_id " desk.Hwnd)))
-F5::RestartPanel()
-#HotIf running
-F2::RouteStop()
-#HotIf
-^F12::ExitApp()
+ShortcutSettings() {
+    defaults := ["F1","F2","F3","F4","F7","F5","^F10","^F12"]
+    filters := []
+    loop defaults.Length
+        filters.Push(ShortcutAllowed.Bind(A_Index))
+    return {defaults:defaults, keys:defaults.Clone(), filters:filters, fields:[], enabled:false,
+        names:["Start macro","Stop or save","Pause or resume","Record here","Finish Infinite","Restart macro","Edit webhook","Exit macro"]}
+}
+
+ShortcutAllowed(id,*) {
+    if !shortcuts.enabled
+        return false
+    panel := WinActive("ahk_id " desk.Hwnd)
+    if panel && selectedPage = "Keybinds" && !running {
+        field := desk.FocusedCtrl
+        if field && field.Type = "Hotkey"
+            return false
+    }
+    game := WinActive("ahk_exe RobloxPlayerBeta.exe")
+    switch id {
+        case 1,4: return game && !running && !uiBusy
+        case 2: return running
+        case 3,5: return game && IsObject(rotation)
+        case 6: return (game || panel) && !running && !uiBusy
+        case 7: return !running && !uiBusy
+        case 8: return true
+    }
+}
+
+ShortcutBase(id) => RegExReplace(shortcuts.keys[id],"^[+^!]+")
+ShortcutLabel(id) {
+    key := shortcuts.keys[id]
+    return (InStr(key,"^") ? "Ctrl+" : "") (InStr(key,"!") ? "Alt+" : "") (InStr(key,"+") ? "Shift+" : "") ShortcutBase(id)
+}
+
+ShortcutAction(id,*) {
+    switch id {
+        case 1: RunLoop(true)
+        case 2: RouteStop()
+        case 3: ToggleRun()
+        case 4:
+            if !KeyWait(ShortcutBase(id),"T3")
+                return
+            for mod in ["Ctrl","Alt","Shift"]
+                if !KeyWait(mod,"T3")
+                    return
+            if WinActive("ahk_exe RobloxPlayerBeta.exe")
+                DungeonTask("rec",false)
+        case 5: FinishEarly()
+        case 6: RestartPanel()
+        case 7: EditDiscord()
+        case 8: ExitApp()
+    }
+}
+
+CheckShortcuts(keys) {
+    if keys.Length != shortcuts.defaults.Length
+        throw Error("Incomplete shortcut list.")
+    used := Map()
+    for i,key in keys {
+        name := shortcuts.names[i]
+        if !RegExMatch(key,"^([+!^]{0,3})([a-zA-Z0-9]+|[.,;/='\[\]\\-])$",&m)
+            throw Error(name " needs a valid keyboard shortcut.")
+        base := m[2], vk := GetKeyVK(base)
+        if !vk || vk <= 6 || RegExMatch(base,"i)^(vk[0-9a-f]|sc[0-9]|Joy|Wheel|LWin|RWin|AppsKey|Escape|Esc$|Enter|Return|Tab$|[LR]?(Control|Ctrl|Shift|Alt)$)")
+            throw Error(name " needs a different key.")
+        mods := (InStr(m[1],"^") ? "^" : "") (InStr(m[1],"!") ? "!" : "") (InStr(m[1],"+") ? "+" : "")
+        if StrLen(mods) != StrLen(m[1]) || vk = 0xBF || (vk = 0x73 && InStr(mods,"!"))
+            throw Error(name " uses a reserved shortcut.")
+        for j,gameKey in gameKeys
+            if j > 2 && vk = GetKeyVK(RouteKey(j))
+                throw Error(base " is used in gameplay. Choose another key.")
+        token := mods ":" vk
+        if used.Has(token)
+            throw Error(name " conflicts with " used[token] ".")
+        used[token] := name
+        keys[i] := mods (StrLen(base) = 1 ? StrUpper(base) : base)
+    }
+}
+
+; Keep the same HotIf objects across swaps. Only this macro's variants are changed.
+RegisterShortcuts(keys,on) {
+    try {
+        for i,key in keys {
+            HotIf shortcuts.filters[i]
+            if on
+                Hotkey "$" key, ShortcutAction.Bind(i), "On"
+            else
+                try Hotkey "$" key, "Off"
+        }
+    } finally {
+        HotIf
+    }
+}
+
+ApplyShortcuts(keys,save) {
+    CheckShortcuts(keys)
+    old := shortcuts.keys, active := shortcuts.enabled
+    shortcuts.enabled := false
+    try {
+        if active
+            RegisterShortcuts(old,false)
+        RegisterShortcuts(keys,true)
+        if save {
+            line := ""
+            for i,key in keys
+                line .= (i=1 ? "" : "|") key
+            DirCreate(settingsDir)
+            IniWrite(line,settingsFile,"Keybinds","Actions")
+        }
+        shortcuts.keys := keys
+        shortcuts.enabled := true
+    } catch as err {
+        RegisterShortcuts(keys,false)
+        if active
+            RegisterShortcuts(old,true)
+        shortcuts.enabled := active
+        throw err
+    }
+}
+
+LoadShortcuts() {
+    line := IniRead(settingsFile,"Keybinds","Actions","")
+    try ApplyShortcuts(line = "" ? shortcuts.defaults.Clone() : StrSplit(line,"|"),false)
+    catch {
+        ApplyShortcuts(shortcuts.defaults.Clone(),false)
+        WriteLog("Could not load keybinds. Defaults active.")
+    }
+    ShowShortcuts()
+}
+
+ShowShortcuts() {
+    for i,field in shortcuts.fields
+        field.Value := shortcuts.keys[i]
+    controls["exitKey"].Text := "Exit / " ShortcutLabel(8)
+    controls["hookKey"].Text := "Edit webhook / " ShortcutLabel(7)
+    controls["restartKey"].Text := "Restart macro / " ShortcutLabel(6)
+    SetActionArea()
+}
+
+SaveShortcuts(reset,*) {
+    if running || uiBusy {
+        WriteLog("Stop the run before changing keybinds.")
+        return
+    }
+    keys := []
+    for i,field in shortcuts.fields
+        keys.Push(reset ? shortcuts.defaults[i] : field.Value)
+    try ApplyShortcuts(keys,true)
+    catch as err {
+        controls["keyNote"].Text := err.Message
+        WriteLog("Shortcuts unchanged  |  " err.Message)
+        return
+    }
+    ShowShortcuts()
+    controls["details"].Focus()
+    controls["keyNote"].Text := reset ? "Default shortcuts restored." : "Shortcuts saved and active."
+}
 
 StopLoop() {
     global cancelled
     cancelled := true
+    EndSession()
     SyncPanel()
 }
 
@@ -352,8 +499,8 @@ BlockedPointer(tx,ty,mx,my) {
     Guard()
     WriteLog("Cursor blocked  |  target " tx "," ty "  |  cursor " mx "," my)
     if IsObject(rotation) {
-        holdRun := true, rescan := true
-        Status("Paused  |  Release mouse, turn off Shift Lock, then press F3 in Roblox.")
+        SetSessionPause(true), rescan := true
+        Status("Paused  |  Release mouse, turn off Shift Lock, then press " ShortcutLabel(3) " in Roblox.")
     }
     throw Error("Cursor blocked. Disable Shift Lock and release the mouse before continuing.")
 }
@@ -497,7 +644,7 @@ MenuClick(label, x, y, source, target := "", gap := 2000) {
     browserStep := target = "Infinite|Options|Party" || target = "Easy|Finder" || target = "@List"
         || source = "Infinite" || (source = "Options+Private" && target = "Party")
     limit := browserStep ? Min(3,clickLimit) : clickLimit
-    deadline := RouteClock() + Max(12000, limit*(gap+burstSize*800+800) + 4000)
+    deadline := RouteClock() + Max(source = "Play" && !IsObject(rotation) ? 180000 : 12000, limit*(gap+burstSize*800+800) + 4000)
     tries := 0, sent := 0, nextTry := 0, missingSince := -1, listReset := false
     watchPage := source = "Play" || target = "Easy|Finder" || label = "Create tab"
     stableSince := -1
@@ -535,9 +682,14 @@ MenuClick(label, x, y, source, target := "", gap := 2000) {
                 Click "WheelUp 15"
                 listReset := true
                 WriteLog("Create list verified  |  returned to top to find Infinite")
-                WaitMs(650)
+                Expect("Infinite",650,false)
                 continue
             }
+        }
+        ; During click cooldown only the destination can advance the action.
+        if target != "" && !watchPage && RouteClock() < nextTry {
+            WaitMs(180)
+            continue
         }
         if MenuState(source,y) = "" {
             stableSince := -1
@@ -545,7 +697,7 @@ MenuClick(label, x, y, source, target := "", gap := 2000) {
                 missingSince := RouteClock()
             if target = "" && sent && RouteClock()-missingSince >= 450
                 return "Closed"
-            if RouteClock()-missingSince >= 5500
+            if RouteClock()-missingSince >= (source = "Play" && !sent && !IsObject(rotation) ? 180000 : 5500)
                 break
             WaitMs(140)
             continue
@@ -579,7 +731,7 @@ MenuClick(label, x, y, source, target := "", gap := 2000) {
         WaitMs(count && target != "" ? 95 : 200)
     }
     if browserStep && IsObject(rotation) && (tries >= limit || RouteClock() >= deadline) {
-        holdRun := true, rescan := true
+        SetSessionPause(true), rescan := true
         Status("Paused  |  Cannot confirm " label ". Keep the list visible and resume.")
         return ""
     }
@@ -1363,7 +1515,7 @@ RaidBadgeArt(f) {
 }
 
 ; Native-resolution checks retain thin details lost during reduction.
-NativePattern(name) {
+NativePattern(name,shiftY := 0) {
     row := patterns[name], need := row[1]
     hud := name = "RaidBadge" || name = "Play" || name = "Battle" || name = "DungeonHUD"
     bottom := name = "Auto" || name = "On" || name = "AutoGlow" || hud
@@ -1371,7 +1523,7 @@ NativePattern(name) {
         pt := row[A_Index+2]
         sx := hud && pt[1] > 450 ? EdgeX(pt[1]) : ClientX(pt[1])
         sy := bottom ? EdgeY(pt[2]) : ClientY(pt[2])
-        if CloseRGB(PixelGetColor(sx,sy),pt[3],row[2])
+        if CloseRGB(PixelGetColor(sx,sy+shiftY),pt[3],row[2])
             need -= 1
         if !need
             return true
@@ -1731,6 +1883,9 @@ Seen(name) {
     }
     if NativePattern(name)
         return true
+    ; Small reward buttons can put the exact reference row on text.
+    if (name = "RetryButton" || name = "LeaveButton") && gameView.ch <= 800
+        return NativePattern("ResultHeader") && NativePattern(name,-2)
     if name = "DungeonSetup" || name = "DungeonParty" || name = "HardNo" || name = "HardYes"
         || name = "Public" || name = "Private" {
         f := GameImage()
@@ -1745,7 +1900,7 @@ Seen(name) {
     return false
 }
 
-Expect(names, timeout := 12000) {
+Expect(names, timeout := 12000, required := true) {
     choices := StrSplit(names, "|")
     deadline := A_TickCount + timeout
     while A_TickCount < deadline {
@@ -1758,7 +1913,9 @@ Expect(names, timeout := 12000) {
         }
         WaitMs(130)
     }
-    throw Error("Could not recognize " names ".")
+    if required
+        throw Error("Could not recognize " names ".")
+    return ""
 }
 
 ToggleRun() {
@@ -1769,7 +1926,7 @@ ToggleRun() {
         return
     if holdRun && !ApplyInterval(false)
         return
-    holdRun := !holdRun
+    SetSessionPause(!holdRun)
     if !holdRun && !vista.parked && WinGetMinMax("ahk_id " desk.Hwnd) != -1
         desk.Minimize()
     if !holdRun && vista.parked {
@@ -1782,8 +1939,8 @@ ToggleRun() {
         }
     }
     rescan := true
-    Status(holdRun ? "Paused by F3  |  Press F3 to resume." : "Resuming  |  checking time and game")
-    KeyWait "F3"
+    Status(holdRun ? "Paused by " ShortcutLabel(3) "  |  Press " ShortcutLabel(3) " to resume." : "Resuming  |  checking time and game")
+    KeyWait ShortcutBase(3)
 }
 
 HourKey() => SubStr(A_Now, 1, 10)
@@ -1819,13 +1976,23 @@ ReadyToRun(s) {
                 ReleaseActivityW()
                 rescan := true
                 rescue.panelAt := 0
-                if TryRobloxFocus(gameWindow)
-                    continue
+                ; Never send input during a focus change. Let a brief task switch
+                ; settle and space repeated attempts against a competing overlay.
+                if rescue.Refocus && !BoardBlocksFocus() {
+                    untilFocus := Max(RouteClock()+220,rescue.focusAt)
+                    while !cancelled && !holdRun && !WinActive(target) && RouteClock() < untilFocus
+                        Sleep 50
+                    if cancelled || holdRun || (WinActive(target) && WinGetMinMax(target) != -1)
+                        continue
+                    rescue.focusAt := RouteClock()+3000
+                    if TryRobloxFocus(gameWindow)
+                        continue
+                }
                 if !cancelled && !holdRun && rescue.Refocus && !BoardBlocksFocus()
                     FailureAlert("Roblox could not regain focus. The run is paused.")
-                holdRun := true
+                SetSessionPause(true)
                 rescan := true
-                Status("Paused  |  Roblox lost focus or was minimized. Return to Roblox and press F3.")
+                Status("Paused  |  Roblox lost focus or was minimized. Return to Roblox and press " ShortcutLabel(3) ".")
             }
         } else if !holdRun {
             WinGetClientPos(,, &w, &h, target)
@@ -1869,7 +2036,7 @@ ReadyToRun(s) {
                 return true
             }
             FailureAlert("The game resolution changed. The run is paused.")
-            holdRun := true
+            SetSessionPause(true)
             rescan := true
             Status("Paused  |  Roblox resized from " gameView.w "x" gameView.h " to " w "x" h ". Use at least 960x540 and resume.")
         }
@@ -2191,8 +2358,8 @@ PickupScreen(s) {
 
 PauseInfiniteScan() {
     global holdRun, rescan
-    holdRun := true, rescan := true
-    Status("Paused  |  Cannot verify Infinite. Show Auto and the timer, then press F3.")
+    SetSessionPause(true), rescan := true
+    Status("Paused  |  Cannot verify Infinite. Show Auto and the timer, then press " ShortcutLabel(3) ".")
 }
 
 PickupExit(s) {
@@ -2214,6 +2381,7 @@ PickupExit(s) {
 RunLoop(hourly, fromPanel := false, speedOnce := false) {
     global running, cancelled, gameWindow, scale, inInfinite, finishNow, rotation, rescan, holdRun, raidHour
     global sessionRoute
+    requestedAt := RouteClock()
     if running || uiBusy
         return
     if (!hourly || filler = "Infinite") && !ApplyInterval(false)
@@ -2251,11 +2419,15 @@ RunLoop(hourly, fromPanel := false, speedOnce := false) {
         WriteLog("Roblox " w "x" h "  |  " (w = 1920 && h = 1080 ? "1080p reference" : "Adaptive layout. Use Tests to check screen detection."))
         if hookURL = ""
             WriteLog("Saving results on this PC. Open Webhooks to set up Discord.")
+        if cancelled
+            return
+        if hourly
+            ResetSession(requestedAt)
         rotation := NewCycle(hourly)
         rotation.speedOnly := speedOnce
         if hourly {
-            if !fromPanel && !KeyWait("F1","T4")
-                throw Error("Release F1 before starting.")
+            if !fromPanel && !KeyWait(ShortcutBase(1),"T4")
+                throw Error("Release " ShortcutLabel(1) " before starting.")
             WriteLog("Priority  |  Hourly Raid > Speed Raid > " filler ". Daily Challenge, if enabled, follows Speed Raid.")
             if RaidWindow(A_Now)
                 raidHour := ""
@@ -2270,10 +2442,11 @@ RunLoop(hourly, fromPanel := false, speedOnce := false) {
             if rotation.stage = "rejoin" {
                 if !WaitRaidRejoin(rotation)
                     break
-                vista.recoveries += 1
+                if totals.active
+                    vista.recoveries += 1
                 if rotation.stage = "rejoin" {
                     network := rotation.recovery.network
-                    ; A 277 rejoin returns to the lobby. Retain the pending
+                    ; A network rejoin returns to the lobby. Retain the pending
                     ; main until the affected row has been verified there.
                     if network && IsObject(rotation.sp) && rotation.sp.repair && rotation.sp.launched && IsObject(rotation.sp.original) {
                         rotation.stage := "speed"
@@ -2346,6 +2519,7 @@ RunLoop(hourly, fromPanel := false, speedOnce := false) {
             FailureAlert("The active run stopped at line " Integer(err.Line) ".",true)
         WriteLog(err.Message)
     } finally {
+        EndSession()
         ReleaseGameKeys()
         sessionRoute := 0
         rotation := 0, holdRun := false, rescan := false
@@ -2397,7 +2571,7 @@ SearchHourlyRaid(s) {
             return
         }
         s.DeleteProp("unclearFinder")
-        holdRun := true, rescan := true
+        SetSessionPause(true), rescan := true
         Status("Paused  |  Cannot verify Group Finder. Open the raid list and resume.")
         return
     }
@@ -2458,8 +2632,8 @@ SetupStep(s) {
                 s.unknownMenu := RouteClock()
             if RouteClock()-s.unknownMenu >= 15000 {
                 s.DeleteProp("unknownMenu")
-                holdRun := true, rescan := true
-                Status("Paused  |  Menu not recognized at " gameView.w "x" gameView.h ". Show lobby or modes and press F3.")
+                SetSessionPause(true), rescan := true
+                Status("Paused  |  Menu not recognized at " gameView.w "x" gameView.h ". Show lobby or modes and press " ShortcutLabel(3) ".")
                 return
             }
             PickupNotice("Checking current screen  |  waiting for a menu or battle HUD")
@@ -2567,7 +2741,7 @@ SetupStep(s) {
                     try sessionRoute := LoadRoute(RouteFile())
                     catch {
                         FailureAlert("The selected Dimension recording is unavailable.")
-                        holdRun := true, rescan := true
+                        SetSessionPause(true), rescan := true
                         Status("Paused  |  Click Stop run, then record a Dimension or select Infinite.")
                         return
                     }
@@ -2659,7 +2833,7 @@ RaidQueueScreen() {
         return ""
     if Seen("Finder")
         return "Finder"
-    if LobbyVisible() && !Seen("Tabs") && !Seen("Modes") && !Seen("DimensionMenu")
+    if LobbyVisible() && !Seen("Tabs") && !Seen("Modes")
         return "Play"
     return ""
 }
@@ -2722,7 +2896,7 @@ RecoverRaidQueue(s) {
         OpenRaidLink()
         Status("Group Finder stalled  |  rejoining via " raidLink "  |  " raidLinkCount "/2")
     } catch {
-        holdRun := true, rescan := true
+        SetSessionPause(true), rescan := true
         recovery.manual := true
         Status("Paused  |  Join the lobby manually, then click Resume.")
     }
@@ -2748,9 +2922,10 @@ WaitRaidRejoin(s) {
             Status("Checking Roblox after rejoin")
         }
         if RouteClock()-r.since >= 90000 {
-            FailureAlert("The lobby did not appear within 90 seconds of rejoining.",true)
+            if !r.HasOwnProp("retryRoute")
+                FailureAlert("The lobby did not appear within 90 seconds of rejoining.",true)
             r.manual := true
-            holdRun := true, rescan := true
+            SetSessionPause(true), rescan := true
             Status("Paused  |  Lobby not detected after 90s. Rejoin and resume.")
             continue
         }
@@ -2802,7 +2977,7 @@ WaitRaidRejoin(s) {
                         if WinActive(target) && !cancelled && !holdRun && !rescan && ReadDisconnect(w,h) = "network" {
                             r.since := RouteClock()
                             rescue.links.Push(r.since)
-                            WriteLog("Error 277 is still visible. Retrying the rejoin link once.")
+                            WriteLog("Disconnect is still visible. Retrying the rejoin link once.")
                             OpenRaidLink()
                         }
                     }
@@ -2813,7 +2988,7 @@ WaitRaidRejoin(s) {
                 r.samples := 0
                 ; A reused HWND must lose the lobby for a sustained interval.
                 ; Browser focus changes or an unchanged Finder do not qualify.
-                if Seen("Tabs") || Seen("Modes") || Seen("DimensionMenu") || Seen("Rewards") || Seen("Auto")
+                if Seen("Tabs") || Seen("Modes") || Seen("Rewards") || Seen("Auto")
                     r.gap := 0
                 else if !r.gap
                     r.gap := RouteClock()
@@ -2832,7 +3007,9 @@ WaitRaidRejoin(s) {
             if r.samples < 4 || RouteClock()-r.stable < 800
                 continue
             Guard()
-            if r.network
+            if r.HasOwnProp("forRaid")
+                Status("Raid cutoff  |  Lobby confirmed. Checking schedule.")
+            else if r.network
                 Status("Connection restored  |  Lobby confirmed. Checking schedule.")
             else
                 Status(CanEnterRaid(A_Now) ? "Lobby confirmed  |  retrying the hourly raid"
@@ -2961,7 +3138,7 @@ FillerSpeedCheck(maps) {
 SpEntryState(attempts, yieldToRaid := false, due := false) {
     previous := ""
     loop attempts {
-        if (yieldToRaid && RaidDue()) || (!Seen("Modes") && !Seen("DimensionMenu"))
+        if (yieldToRaid && RaidDue()) || (!Seen("Modes"))
             return "wait"
         label := SpLabel()
         if label != "" && label = previous {
@@ -3056,6 +3233,8 @@ CommitResultClick(s, source) {
     if retry && v.action = "retry" && !NoRetryVotes()
         return false
     Guard()
+    if !retry && raidLink != "Off" && FillerNext(s) = "hourly raid"
+        return false
     if retry && (v.action = "leave" || FillerNext(s) != "")
         return false
     v.action := retry ? "retry" : "leave"
@@ -3104,9 +3283,10 @@ FillerResults(s) {
             if maps {
                 s.dim.phase := "results"
                 counts.dimensions += 1
-            } else
+            } else if s.hourly
                 counts.infinite += 1
-            counts.runs += 1
+            if s.hourly
+                counts.runs += 1
             v.counted := true, v.captureUntil := RouteClock()+4000
             Status("Capturing " (maps ? dungeonName " Dimension" : "Infinite") " rewards")
         }
@@ -3122,6 +3302,14 @@ FillerResults(s) {
             if !IsObject(s.data.png)
                 ResultNote("No verified rewards PNG. Skipping this screenshot.")
             v.nextClick := RouteClock()
+        }
+        ; A scheduled rejoin can replace the client. Report under the original
+        ; mode first and do not issue a vote or run another guard after launch.
+        if raidLink != "Off" && FillerNext(s) = "hourly raid" {
+            SendFillerReport(s)
+            Guard()
+            LaunchLobbyRejoin(s,0,false,true)
+            return false
         }
         ; Use the button first. A Discord timeout must not cost us the vote.
         if Seen("Rewards")
@@ -3259,7 +3447,7 @@ DimSetup(s) {
             MenuClick("Close Dimension browser",374,70,"Tabs","Play")
             return false
         }
-        if LobbyVisible() || Seen("Modes") || Seen("DimensionMenu")
+        if LobbyVisible() || Seen("Modes")
             return true
         WaitMs(350)
         return false
@@ -3278,7 +3466,7 @@ DimSetup(s) {
                 return false
         }
         FindAndOpen(dungeonName)
-    } else if Seen("Modes") || Seen("DimensionMenu") {
+    } else if Seen("Modes") {
         d.mapped := false
         MenuClick("Dimension",120,236,"Modes|DimensionMenu","Tabs")
     } else if LobbyVisible() {
@@ -3301,8 +3489,8 @@ DimSetup(s) {
 
 PauseUnknownMenu() {
     global holdRun, rescan
-    holdRun := true, rescan := true
-    Status("Paused  |  Cannot identify Dimension menu. Show the lobby or list and press F3.")
+    SetSessionPause(true), rescan := true
+    Status("Paused  |  Cannot identify Dimension menu. Show the lobby or list and press " ShortcutLabel(3) ".")
 }
 
 DimNewFight(s) {
@@ -3325,8 +3513,15 @@ DimStep(s) {
         return FillerResults(s)
     if d.phase = "fight" {
         if DimBattle() {
-            PlayRoute(d.route,d.progress)
-            d.phase := "waiting", d.endAt := RouteClock()
+            outcome := PlayRoute(d.route,d.progress)
+            if outcome = "lobby"
+                return true
+            if outcome = "rewards"
+                return FillerResults(s)
+            if outcome = "finished"
+                d.phase := "waiting", d.endAt := RouteClock()
+            else
+                WaitMs(250)
             return false
         }
     } else if d.phase = "loading" {
@@ -3342,20 +3537,33 @@ DimStep(s) {
         }
     }
     ; PLAY can appear behind a Dimension timer on some maps. Combat takes priority.
-    if LobbyVisible() && !Seen("Tabs") && !Seen("DungeonHUD") && (d.started || RouteClock()-d.sent > 15000) {
-        WaitMs(700)
-        if LobbyVisible() && !Seen("Tabs") && !Seen("DungeonHUD") {
-            FailureAlert("Returned to the lobby without confirmed Dimension results.")
-            WriteLog("Back in the lobby without confirmed Dimension results.")
-            return true
+    now := RouteClock()
+    if (d.started || now-d.sent > 15000) && (!d.HasOwnProp("lobbyAt") || now >= d.lobbyAt) {
+        d.lobbyAt := now+1800
+        if FillerLobby() && !ShiftedTimer(GameImage(true)) {
+            WaitMs(500)
+            if FillerLobby() && !ShiftedTimer(GameImage(true)) {
+                if d.phase != "waiting"
+                    FailureAlert("Returned to the lobby without confirmed Dimension results.")
+                WriteLog("Back in the lobby without confirmed Dimension results.")
+                return true
+            }
         }
     }
-    if d.phase = "waiting" && d.endAt && RouteClock()-d.endAt > 30000 {
-        d.endAt := 0
-        FailureAlert("The Dimension route ended but rewards have not appeared.")
-        Status("Route ended  |  waiting for rewards. Finish manually if needed.")
+    if d.phase = "waiting" && d.endAt && RouteClock()-d.endAt >= 30000 {
+        if Seen("Rewards")
+            return FillerResults(s)
+        if raidLink = "Off" {
+            d.endAt := 0
+            Status("Route finished  |  rejoin link off, waiting for rewards")
+        } else {
+            Guard()
+            if !Seen("Rewards") && !LobbyVisible()
+                return !BeginRecovery(s,true)
+        }
     }
-    WaitMs(180)
+
+    WaitMs(d.phase = "waiting" ? 420 : 250)
     return false
 }
 
@@ -3452,11 +3660,13 @@ RunStage(s) {
                 else
                     ResultNote((s.raid ? "Raid" : "Infinite") " ended without a verified screenshot. Nothing sent.")
             }
-            counts.runs += 1
-            if s.raid
-                counts.raids += 1
-            else
-                counts.infinite += 1
+            if s.hourly {
+                counts.runs += 1
+                if s.raid
+                    counts.raids += 1
+                else
+                    counts.infinite += 1
+            }
             WriteLog(s.raid ? "Raid complete. Back in lobby." : "Infinite complete. Back in lobby.")
             data.png := 0, data.sale := 0
             return true
@@ -3522,7 +3732,7 @@ LobbyActivity(s) {
         return
     if Seen("Rewards") || RaidPanel() || LiveHUD()
         return
-    if LobbyVisible() || Seen("Tabs") || Seen("Modes") || Seen("DimensionMenu")
+    if LobbyVisible() || Seen("Tabs") || Seen("Modes")
         ActivityTap("Lobby  |  Anti-AFK")
 }
 
@@ -4034,7 +4244,7 @@ TryDaily(s,checkedAt) {
     if BeginLoadout(s,"Daily Challenge")
         return true
     s.daily := {rewardDay:day,phase:"open",opened:RouteClock(),tries:0,reads:0,message:"",
-        sent:0,launched:0,battle:false,result:false,left:0,offAt:0}
+        nextCapture:0,sent:0,launched:0,battle:false,result:false,left:0,offAt:0}
     s.stage := "challenge"
     Status("Daily Raid Challenge  |  reward available, checking Start")
     return true
@@ -4114,7 +4324,10 @@ DailyStep(s) {
         d.reads := 0
         if DailyBadge() && d.tries < 3 && !RaidDue() {
             d.tries += 1
-            SpClick("Modes|DimensionMenu",948,293,950)
+            if SpClick("Modes|DimensionMenu",948,293,160)
+                Expect("DailyPanel",790,false)
+            else
+                WaitMs(350)
         } else
             WaitMs(350)
         return false
@@ -4136,6 +4349,11 @@ DailyStep(s) {
         if !d.result
             Status("Daily Raid Challenge  |  results, returning to lobby")
         d.result := true
+        if !IsObject(s.data.png) && RouteClock() >= d.nextCapture {
+            d.nextCapture := RouteClock()+2500
+            s.data.daily := true
+            CaptureResult(s.data,RaidPanel())
+        }
         if Seen("Rewards") && Seen("LeaveButton") && RouteClock() >= d.left {
             d.left := RouteClock()+3000
             SpClick("Rewards+LeaveButton",855,522)
@@ -4149,7 +4367,10 @@ DailyStep(s) {
             return false
         if d.battle || d.result {
             counts.runs += 1, counts.daily += 1
-            NoteResult(totals,5,[-1,-1,-1,-1,-1,-1,-1],NewDrops(),RouteClock())
+            if IsObject(s.data.png)
+                PublishReading(s.data,true,true)
+            else
+                NoteResult(totals,5,[-1,-1,-1,-1,-1,-1,-1],NewDrops(),SessionMs())
             WriteLog("Daily Raid Challenge complete. Back in the lobby.")
         } else {
             FailureAlert("Daily Raid Challenge battle did not start.")
@@ -4213,7 +4434,7 @@ SpColor(f,x,y) {
 ; On the mode tile, the centered gold countdown is wider than "Ready to enter".
 ; Reject missing, clipped, or uncertain labels. Check the live game even after restarts.
 SpLabel() {
-    if !Seen("Modes") && !Seen("DimensionMenu")
+    if !Seen("Modes")
         return ""
     f := ModeStrip(605,598,771,628)
     left := 771, right := 0, hits := 0
@@ -4588,13 +4809,12 @@ SetPreset(mode,n,*) {
 }
 
 PaintPresets() {
-    controls["repairMain"].Text := "Restore main + assists     " (repairSpeedMain ? "ON" : "OFF")
+    SwitchState("repairMain",repairSpeedMain)
     for mode in presetModes {
         for n in [0,1,2,3] {
             item := controls["preset" mode n]
             active := presets[mode] = n
-            try item.Opt("Background" (active ? "FF9DB0" : "2B2D39"))
-            item.SetFont("c" (active ? "2B151D" : "F2F2F5"))
+            SurfaceStyle(item,(active ? "FF95BE" : "2B2D39"),(active ? "2B151D" : "F2F2F5"))
             item.Redraw()
         }
         controls["test" mode].Enabled := HasLoadout(mode) && !running
@@ -4894,7 +5114,7 @@ SpBagStep(p,restore) {
             WaitMs(350)
             return
         }
-        if Seen("Modes") || Seen("DimensionMenu") {
+        if Seen("Modes") {
             SpClick("Modes|DimensionMenu",1025,115)
             return
         }
@@ -5432,8 +5652,8 @@ SpFinish(s) {
     global speedBlock, speedExpected
     p := s.sp
     if p.battle || p.result {
-        counts.runs += 1
-        counts.speed += 1
+        if s.hourly
+            counts.runs += 1, counts.speed += 1
         SpMarkComplete(p)
         speedBlock := Min(speedExpected,RouteClock()+90000)
         WriteLog("Speed Raid complete. Checking the next task before " filler ".")
@@ -5446,7 +5666,7 @@ SpCleanup(s) {
         SpClick("@Bag",995,134)
     } else if Seen("SpPick") || Seen("SpIntro") {
         SpClick("SpPick|SpIntro",994,140)
-    } else if Seen("Modes") || Seen("DimensionMenu") {
+    } else if Seen("Modes") {
         if !s.speedOnly
             return true
         SpClick("Modes|DimensionMenu",1025,115)
@@ -5537,7 +5757,7 @@ SpStep(s) {
                 SpSkip(s,"original main not confirmed")
                 return false
             }
-            if Seen("Modes") || Seen("DimensionMenu") {
+            if Seen("Modes") {
                 p.phase := "open"
                 p.bagDone := false
                 return false
@@ -5551,15 +5771,19 @@ SpStep(s) {
                 p.phase := "pick"
                 Status("Speed Raid  |  finding the last unused character")
             } else if Seen("SpIntro") {
-                SpClick("SpIntro",894,462)
-                WaitMs(500)
-            } else if Seen("Modes") || Seen("DimensionMenu") {
+                if SpClick("SpIntro",894,462,140)
+                    Expect("SpPick",720,false)
+                else
+                    WaitMs(350)
+            } else if Seen("Modes") {
                 if !SpReady() {
                     SpSkip(s,"the game did not confirm Ready to enter")
                     return false
                 }
-                SpClick("Modes|DimensionMenu",689,510)
-                WaitMs(450)
+                if SpClick("Modes|DimensionMenu",689,510,140)
+                    Expect("SpIntro|SpPick",670,false)
+                else
+                    WaitMs(350)
             } else
                 WaitMs(350)
         case "pick":
@@ -5666,7 +5890,7 @@ SpPauseRestore(s,why := "") {
     WriteLog("Speed Raid  |  " why)
     FailureAlert(why " " prompt)
     SpRecheckRow(p)
-    holdRun := true, rescan := true
+    SetSessionPause(true), rescan := true
     Status("Paused  |  " prompt)
 }
 
@@ -5897,7 +6121,8 @@ TryRobloxFocus(hwnd) {
             if WinActive(target) && WinGetMinMax(target) != -1 {
                 Sleep 180
                 if WinActive(target) && !cancelled && !holdRun {
-                    vista.recoveries += 1
+                    if totals.active
+                        vista.recoveries += 1
                     WriteLog("Roblox refocused. Rechecking the current screen.")
                     return true
                 }
@@ -5978,6 +6203,28 @@ IsCode277(buf,k) {
     return false
 }
 
+; Match the Disconnected heading relative to the divider, independent of message/code.
+DisconnectTitle(buf,k,line) {
+    static rows := [128,281474976710814,281474976710706,1043632143113886898,236734906146276530,250246529662113970,813230842813535386,446763204957412494]
+    for dx in [0,-1,1,-2,2,-3,3] {
+        for dy in [0,-1,1,-2,2] {
+            miss := 0
+            for j,bits in rows {
+                y := line+Round((-33+2*(j-1))*k)+dy
+                loop 60 {
+                    x := Round((-60+2*(A_Index-1))*k)+dx
+                    miss += (DialogGray(buf,x,y)>140) != ((bits>>(A_Index-1))&1)
+                }
+                if miss > 65
+                    break
+            }
+            if miss <= 65
+                return true
+        }
+    }
+    return false
+}
+
 ReadDisconnect(w,h) {
     ; Cheap screen gate. Avoid allocating the larger buffer in gameplay.
     x := w//2, y := h//2
@@ -5997,9 +6244,21 @@ ReadDisconnect(w,h) {
     if blank < 4
         return ""
     buf := CounterPixels(x-420,y-260,840,520)
-    loop 97 {
-        d := 54+A_Index-1
+    loop 116 {
+        d := 35+A_Index-1
         if DialogGray(buf,0,-d) < 104 || DialogGray(buf,65,-d) < 104 || DialogGray(buf,-65,-d) < 104
+            continue
+        ; Compact two-button dialog has less body text than the classic 277 panel.
+        if DialogGray(buf,-155,-d)>104 && DialogGray(buf,155,-d)>104
+            && DialogGray(buf,45,120-d)>215 && DialogGray(buf,145,120-d)>215
+            && Abs(DialogGray(buf,-140,120-d)-59)<16 && Abs(DialogGray(buf,0,120-d)-59)<16
+            && DisconnectTitle(buf,1,-d)
+            return "network"
+        if d >= 65 && d <= 145 && DialogGray(buf,-155,-d)>104 && DialogGray(buf,155,-d)>104
+            && Abs(DialogGray(buf,-145,0)-59)<16 && Abs(DialogGray(buf,145,0)-59)<16
+            && DisconnectTitle(buf,1,-d)
+            return "network"
+        if d < 54
             continue
         k := d/75
         ok := true
@@ -6022,7 +6281,7 @@ ReadDisconnect(w,h) {
             || Abs(DialogGray(buf,0,Round(86*k))-59) > 20
             || Abs(DialogGray(buf,Round(125*k),Round(116*k))-59) > 17
             return "unknown"
-        return IsCode277(buf,k) ? "network" : "unknown"
+        return IsCode277(buf,k) || DisconnectTitle(buf,k,-d) ? "network" : "unknown"
     }
     return ""
 }
@@ -6034,7 +6293,8 @@ GuardNetwork(w,h) {
         throw Error("Disconnect dialog detected.")
     if RouteClock() < rescue.checkAt
         return
-    rescue.checkAt := RouteClock()+850
+    playing := rotation.stage = "dim" && rotation.dim.phase = "fight"
+    rescue.checkAt := RouteClock()+(playing ? 2200 : 850)
     kind := ""
     try kind := ReadDisconnect(w,h)
     if kind != "" {
@@ -6065,20 +6325,40 @@ RecoverDisconnect(s) {
         Status("Stopped  |  Unknown disconnect. No automatic rejoin.")
         return false
     }
-    FailureAlert("Roblox lost its internet connection (error 277).",true)
+    FailureAlert("Roblox disconnected.",true)
     if !rescue.Reconnect || raidLink = "Off" {
-        Status("Stopped  |  Error 277. Automatic rejoin is off.")
+        Status("Stopped  |  Disconnected. Automatic rejoin is off.")
         return false
     }
+    return BeginRecovery(s,false)
+}
+
+BeginRecovery(s,retryRoute) {
+    global inInfinite, finishNow, holdRun, rescan, raidHour
+    target := "ahk_id " gameWindow
+    w := gameView.w, h := gameView.h
     now := RouteClock()
-    while rescue.links.Length && now-rescue.links[1] >= 600000
-        rescue.links.RemoveAt(1)
-    if rescue.links.Length >= 2 {
-        Status("Stopped  |  Two reconnects in ten minutes. Check your internet connection.")
+    if retryRoute {
+        if !rescue.HasOwnProp("routeLinks")
+            rescue.routeLinks := []
+        links := rescue.routeLinks
+    } else
+        links := rescue.links
+    while links.Length && now-links[1] >= 600000
+        links.RemoveAt(1)
+    if links.Length >= 2 {
+        Status(retryRoute ? "Stopped  |  Two Dimension retries in ten minutes. Check the recording." : "Stopped  |  Two reconnects in ten minutes. Check your internet connection.")
         return false
     }
-    if cancelled || holdRun || rescan || !WinActive(target) || ReadDisconnect(w,h) != "network"
+    if cancelled || holdRun || rescan || !WinActive(target) || !retryRoute && ReadDisconnect(w,h) != "network"
         return true
+    return LaunchLobbyRejoin(s,links,retryRoute,false)
+}
+
+LaunchLobbyRejoin(s,links,retryRoute,forRaid) {
+    global inInfinite, finishNow, holdRun, rescan, raidHour
+    target := "ahk_id " gameWindow
+    now := RouteClock()
     excluded := Map()
     for id in WinGetList("ahk_exe RobloxPlayerBeta.exe") {
         if id != gameWindow
@@ -6088,19 +6368,30 @@ RecoverDisconnect(s) {
         return true
     r := {hwnd:gameWindow, pid:WinGetPID(target), exclude:excluded, since:now,
         departed:true, gap:0, last:0, stable:0, samples:0, manual:false, network:true}
-    if s.raid && s.joined != "" && s.joined = raidHour && !s.data.reported
+    if forRaid {
+        if raidLink = "Off" || !Seen("Rewards") || FillerNext(s) != "hourly raid"
+            return true
+        r.forRaid := true
+    } else if retryRoute {
+        if Seen("Rewards") || LobbyVisible()
+            return true
+        r.retryRoute := true
+        WriteLog("No rewards 30s after playback. Rejoining for a fresh attempt.")
+    }
+    if !forRaid && s.raid && s.joined != "" && s.joined = raidHour && !s.data.reported
         raidHour := ""
     s.recovery := r, s.stage := "rejoin"
     inInfinite := false, finishNow := false
     try {
         if cancelled || holdRun || rescan
             return true
-        rescue.links.Push(now)
+        if !forRaid
+            links.Push(now)
         OpenRaidLink()
-        Status("Error 277  |  Reconnecting via " raidLink ". Waiting for the lobby.")
+        Status((forRaid ? "Raid cutoff  |  Rejoining via " : retryRoute ? "Dimension retry via " : "Reconnecting via ") raidLink ". Waiting for the lobby.")
     } catch {
         r.manual := true
-        holdRun := true, rescan := true
+        SetSessionPause(true), rescan := true
         Status("Paused  |  Could not open the rejoin link. Join manually and click Resume.")
     }
     return true
@@ -6180,7 +6471,7 @@ RecoveryOption(key,*) {
 RefreshRecovery() {
     controls["alertSwitch"].Text := "Full-screen alerts      " (rescue.Alerts ? "ON" : "OFF")
     controls["alertID"].Text := rescue.DiscordID = "" ? "Set Discord user ID" : "Edit user ID    /    ends in " SubStr(rescue.DiscordID,-4)
-    controls["reconnect"].Text := "Reconnect on 277      " (rescue.Reconnect ? (raidLink = "Off" ? "Link off" : raidLink) : "OFF")
+    controls["reconnect"].Text := "Auto reconnect      " (rescue.Reconnect ? (raidLink = "Off" ? "Link off" : raidLink) : "OFF")
     controls["refocus"].Text := "Refocus Roblox      " (rescue.Refocus ? "ON" : "OFF")
     controls["panels"].Text := "Close chat and player list      " (rescue.Panels ? "ON" : "OFF")
 }
@@ -6407,11 +6698,7 @@ ConfigureHook() {
         return
     }
     if !(url == hookURL) {
-        totals := NewTotals()
-        counts.runs := 0, counts.raids := 0, counts.speed := 0
-        counts.dimensions := 0, counts.infinite := 0, counts.daily := 0
-        vista.recoveries := 0
-        controls["latestMode"].Text := "Waiting for a result"
+        ResetSession()
         controls["delivery"].Text := "New report session."
     }
     hookURL := url
@@ -6427,7 +6714,7 @@ TestHook() {
         MsgBox "Open Webhooks and click Edit webhook to add the URL first."
         return
     }
-    win := SessionWindow(totals,RouteClock())
+    win := SessionWindow(totals,SessionMs())
     try sample := ReportImage(totals,win,"Test report")
     catch as err {
         WriteLog("Test report failed at line " err.Line ".")
@@ -6450,7 +6737,7 @@ ResultNote(msg) {
 }
 
 KeepResult(data, raid) {
-    mode := data.isSpeed ? "Speed Raid" : (data.mapName != "" ? "Dimensions" : (raid ? "Raid" : "Infinite"))
+    mode := data.HasOwnProp("daily") ? "Daily challenge" : data.isSpeed ? "Speed Raid" : (data.mapName != "" ? "Dimensions" : (raid ? "Raid" : "Infinite"))
     controls["latestMode"].Text := mode "   /   " FormatTime(,"HH:mm:ss")
     dest := resultFolder "\" mode ".png"
     tmp := dest ".tmp"
@@ -6727,10 +7014,47 @@ PostDiscord(title, body, color, png := 0, quick := false, chart := 0) {
     }
 }
 
-; A report session starts at launch or a change of webhook destination.
+; Only session statistics use active time. Scheduling and gameplay use their own clocks.
+ResetSession(started := -1) {
+    global totals
+    totals := NewTotals()
+    totals.since := started
+    totals.active := started >= 0
+    counts.runs := 0, counts.raids := 0, counts.speed := 0
+    counts.dimensions := 0, counts.infinite := 0, counts.daily := 0
+    vista.recoveries := 0
+    controls["latestMode"].Text := "Waiting for a result"
+    controls["delivery"].Text := "No report yet"
+}
+
+SessionMs() {
+    book := totals
+    return book.elapsed + (book.since < 0 ? 0 : Max(0,RouteClock()-book.since))
+}
+
+SetSessionPause(paused) {
+    global holdRun
+    holdRun := paused
+    if !totals.active
+        return
+    if paused && totals.since >= 0 {
+        totals.elapsed := SessionMs()
+        totals.since := -1
+    } else if !paused && totals.since < 0 && !cancelled
+        totals.since := RouteClock()
+}
+
+EndSession() {
+    if totals.active {
+        totals.active := false
+        totals.elapsed := SessionMs()
+        totals.since := -1
+    }
+}
+
 ; Store a rolling hour of deltas. Lifetime totals need no screenshot history.
 NewTotals() {
-    return {start:RouteClock(), runs:0, modes:[0,0,0,0,0], sums:[0,0,0,0,0,0,0],
+    return {start:0, active:false, since:-1, elapsed:0, runs:0, modes:[0,0,0,0,0], sums:[0,0,0,0,0,0,0],
         reads:[0,0,0,0,0,0,0], misses:[0,0,0,0,0,0,0], drops:NewDrops(), history:[]}
 }
 
@@ -6738,15 +7062,13 @@ NewDrops() => [0,0,0,0,0,0,0]
 ModeNames() => ["Raid","Infinite","Dimensions","Speed Raid","Daily challenge"]
 ItemNames() => ["Raid tokens","Snowflakes","Trait rerolls","Truth Seeking Orbs","Boss Rush Tickets","Auto-sale gold","Gems"]
 ChristmasNames() => ["Shrine Maiden Accessory","Rukia Accessory","Shrine Maiden Mythic Card","Rukia Mythic Card"]
-ModeNumber(data,raid) => raid ? 1 : (data.isSpeed ? 4 : (data.mapName != "" ? 3 : 2))
+ModeNumber(data,raid) => data.HasOwnProp("daily") ? 5 : raid ? 1 : (data.isSpeed ? 4 : (data.mapName != "" ? 3 : 2))
 
 RunAmounts(data,id) {
-    if id = 1
-        return [data.tokens,data.snow,-1,-1,-1,-1,data.gems]
     if id = 2
-        return [-1,-1,data.trait,data.scanned ? data.drops[2] : -1,
+        return [data.tokens,data.snow,data.trait,data.scanned ? data.drops[2] : -1,
             data.scanned ? data.drops[3] : -1,data.saleAmount,data.gems]
-    return [data.tokens,-1,-1,-1,-1,-1,data.gems]
+    return [data.tokens,data.snow,data.trait,-1,-1,-1,data.gems]
 }
 
 NoteResult(book,id,values,items,stamp) {
@@ -6762,7 +7084,7 @@ NoteResult(book,id,values,items,stamp) {
             book.misses[i] += 1
         }
     }
-    if id = 1 {
+    if id = 1 || id = 5 {
         loop 4 {
             k := A_Index+3
             book.drops[k] += items[k]
@@ -6851,6 +7173,8 @@ SessionText(book,win) {
 RunText(data,id) {
     if id = 1 {
         txt := "**Raid tokens**  " DeltaLabel(1,data.tokens) "   /   **Snowflakes**  " DeltaLabel(2,data.snow)
+        if data.trait != -1
+            txt .= "`n**Trait rerolls**  " DeltaLabel(3,data.trait)
         if data.rank > 0
             txt .= "`nRank  #" data.rank
         if data.damage >= 0
@@ -6862,6 +7186,8 @@ RunText(data,id) {
     if id = 2 {
         vals := RunAmounts(data,id)
         txt := "**Trait tokens (rerolls)**  " DeltaLabel(3,vals[3])
+        if data.snow != -1
+            txt .= "`n**Snowflakes**  " DeltaLabel(2,data.snow)
         if data.saleAmount >= 0
             txt .= "`nAuto-sale gold  " DeltaLabel(6,data.saleAmount)
         else if IsObject(data.sale)
@@ -6874,9 +7200,16 @@ RunText(data,id) {
             txt .= "`nLive counter " data.live " excluded from totals."
         return txt
     }
-    if data.isSpeed && data.tokens != -1
-        return "**Raid tokens**  " DeltaLabel(1,data.tokens)
-    return "Verified rewards"
+    lines := ""
+    if data.tokens != -1
+        lines .= "**Raid tokens**  " DeltaLabel(1,data.tokens)
+    if data.snow != -1
+        lines .= (lines = "" ? "" : "   /   ") "**Snowflakes**  " DeltaLabel(2,data.snow)
+    if data.trait != -1
+        lines .= (lines = "" ? "" : "   /   ") "**Trait rerolls**  " DeltaLabel(3,data.trait)
+    return lines = "" ? "Verified rewards" : lines
+
+
 }
 
 GemLine(data) {
@@ -6898,7 +7231,8 @@ PublishReading(data,raid,countIt) {
     Guard()
     data.reported := true
     id := ModeNumber(data,raid)
-    stamp := RouteClock()
+    stamp := SessionMs()
+    countIt := countIt && totals.active
     if countIt
         NoteResult(totals,id,RunAmounts(data,id),data.drops,stamp)
     title := id = 3 ? data.mapName " Dimension" : ModeNames()[id]
@@ -7125,21 +7459,21 @@ ScanDrops(data, pixels, w, h, x, y, raid) {
                 data.%currency% := value > 0 ? value : -2
             continue
         }
-        ; Only Infinite and hourly Raid have the rare drops listed here.
-        if data.isSpeed || data.mapName != ""
+        ; Standard Dimension and Speed panels only use the currency pass.
+        if !raid && (data.isSpeed || data.mapName != "")
             continue
         kind := IdentifyDrop(frame,cx,cy,raid,width)
         if !kind
             continue
         if kind = 1 {
             traitSlot := slot
-            value := StackValue(frame,cx,cy,width)
+            value := StackValue(frame,cx,cy,width,raid)
             if value > 0
                 data.trait := value
         }
         ; A ticket/orb without a readable stack still confirms one visible drop.
         ; Cards and accessories are individual tiles, including SOLD.
-        qty := (kind = 2 || kind = 3) ? StackValue(frame,cx,cy,width) : 1
+        qty := (kind = 2 || kind = 3) ? StackValue(frame,cx,cy,width,raid) : 1
         found[kind] += Max(1,qty)
     }
     data.drops := found
@@ -7193,7 +7527,7 @@ TileCurrency(frame,cx,cy,width,raid,speed,&quality) {
     quality := Min(red,blue,gem)
     if gem <= 21 && Min(red,blue)-gem > 7
         return "gems"
-    if raid && blue <= 29 && red-blue > 12
+    if blue <= 29 && red-blue > 12
         return "snow"
     if (raid || speed) && red <= 29 && blue-red > 12 && gem-red > 7
         return "tokens"
@@ -7216,7 +7550,10 @@ StackValue(frame,cx,cy,width,raidBand := false) {
     }
     expected := width*0.17*frame.unit
     best := -1, votes := 0
-    for level in [200,181,219,232] {
+    ; On small tiles retry finer thresholds only if the ordinary levels lack a quorum.
+    for level in (expected < 17 ? [200,181,219,232,191,210,171] : [200,181,219,232]) {
+        if A_Index > 4 && votes >= 2
+            break
         n := ParseDigits(strip,w,h,expected,"tile",level)
         if n < 1
             continue
@@ -7311,7 +7648,7 @@ DropSample(frame, cx, cy, width) {
 IdentifyDrop(frame, cx, cy, raid, width) {
     static refs := DropPatterns()
     static limits := [23,12,20,20,20,20,20]
-    ids := raid ? [4,5,6,7] : [1,2,3]
+    ids := raid ? [1,4,5,6,7] : [1,2,3]
     shifts := raid ? [-2,0,2] : [-5,-2,1,4,7]
     errors := [256,256,256,256,256,256,256]
     rings := false
@@ -7804,6 +8141,13 @@ Weight(bits) {
 TileDigits() {
     samples := DigitPatterns()
     extra := [
+        [1, 0x0FCFFFFC0F03C0F, 0x03C0F03C0F03C0F],
+        [5, 0x7F9FE7F9806F1FE, 0x6380601F8EFF0F8],
+        [2, 0x3E1FEE38070180E, 0x0F0783C3C0FFFFF],
+        [4, 0x0703C0F06C331CC, 0x6339CFFC0C0300C],
+        [3, 0x1F1FE61C070183C, 0x03C0700D077F8FC],
+        [2, 0x3E3FCC38060380E, 0x0E070381C0FFFFF],
+        [6, 0x0E47339CC27E1FC, 0xC1B06C1B063F0F8],
         [1, 0x0FFFF7BC0F03C0F, 0x03C0F03C0F03C0F],
         [1, 0x1FFFFFFC0F03C0F, 0x03C0F03C0F03C0F],
         [2, 0x1E1FEF380E0380E, 0x0E030381C0FFFFF],
@@ -8106,7 +8450,7 @@ ReleaseProblem(msg,manual) {
 }
 
 ReadReleaseReply() {
-    global updateJob, uiBusy, lastOffered
+    global updateJob, uiBusy
     job := updateJob
     if !IsObject(job)
         return
@@ -8147,9 +8491,8 @@ ReadReleaseReply() {
         return
     }
     controls["releaseStatus"].Text := "Version " info.ver " available"
-    if !job.manual && lastOffered = info.ver
+    if !job.manual
         return
-    lastOffered := info.ver
     uiBusy := true
     try {
         desk.Opt("+OwnDialogs")
@@ -8190,7 +8533,9 @@ MakeDashboard() {
                 uiRatio := Min(uiRatio,(bx-ax-36)/1400,(by-ay-64)/850)
         }
     }
-    desk := Gui("-MaximizeBox -DPIScale", "Atherls Macro  " buildLabel)
+    desk := Gui("+Resize +MaximizeBox +MinSize840x510 -DPIScale", "Atherls Macro  " buildLabel)
+    vista.layout := Map()
+    OnMessage(0x2B,PaintSurface)
     desk.BackColor := "121318"
     desk.OnEvent("Close", (*) => ExitApp())
     desk.OnEvent("Escape", HideBoard)
@@ -8207,65 +8552,90 @@ MakeDashboard() {
         brand := ReleaseBitmap("crest")
         desk.AddPicture(UiRect(16,18,40,40),"HBITMAP:" brand)
     } catch {
-        Cell(16,18,40,40,"A",18,"301622","FF9DB0",true,true)
+        Cell(16,18,40,40,"A",18,"301622","FF95BE",true,true)
     }
-    Cell(65,12,121,30,"Atherls",16,"FAF7FA","18191F",false,true)
-    Cell(66,41,120,21,"Anime Dimensions",9,"F6A7BA","18191F",false,true)
+    Cell(65,12,121,30,"Atherls",18,"FAF7FA","18191F",false,true)
+    Cell(66,41,120,21,"MACRO",9,"F6A7BA","18191F",false,true)
     Cell(187,0,1,850,"",10,"FFFFFF","2B2C36")
     pages := ["Dashboard","Modes","Dimensions","Speed Raid","Loadouts","Tests","Keybinds","Webhooks","Display","Guide","About"]
-    icons := [0xE80F,0xE8A9,0xE81D,0xE916,0xE77B,0xE768,0xE765,0xE8BD,0xE7F4,0xE897,0xE946]
-    Cell(24,85,142,22,"WORKSPACE",9,"9598AD","18191F",false,true)
+    Cell(24,85,142,22,"PLAY",9,"9598AD","18191F",false,true)
     Cell(24,380,142,22,"TOOLS",9,"9598AD","18191F",false,true)
     for i,label in pages {
         pageItems[label] := []
         y := (i <= 5 ? 117+(i-1)*49 : 406+(i-6)*44)
         key := "nav" label
         action := SelectPage.Bind(label)
-        controls[key "Glyph"] := Act(12,y,43,42,Chr(icons[i]),action,"18191F","ADB1C2",13,"Segoe MDL2 Assets")
-        controls[key] := Act(55,y,119,42,label,action,"18191F","ADB1C2",11,"Segoe UI",false)
-        controls[key "Bar"] := Cell(10,y+7,3,28,"",9,"FFFFFF","FF9DB0")
+        controls[key] := Act(10,y,168,41,"    " label,action,"18191F","E7E6EE",13,"Segoe UI",false)
     }
     Cell(21,677,144,1,"",10,"FFFFFF","333440")
     Act(14,711,158,43,"Minimize",HideBoard,"242630","D5D7E4",11)
-    Act(14,765,158,43,"Exit   /   Ctrl+F12",(*) => ExitApp(),"242630","D5D7E4",10)
-    controls["heading"] := Cell(222,8,286,59,"Dashboard",21,"F6F6FB","121318",false,true)
-    controls["state"] := Cell(512,15,720,43,"Checking Roblox...",11,"BEC2D4","121318",false,false,"Right")
+    controls["exitKey"] := Act(14,765,158,43,"Exit   /   Ctrl+F12",(*) => ExitApp(),"242630","D5D7E4",10)
+    controls["heading"] := Cell(222,8,286,59,"Dashboard",25,"F6F6FB","121318",false,true)
+    controls["state"] := Cell(512,15,720,43,"Checking Roblox...",12,"C8C8D6","121318",false,false,"Right")
     controls["runBadge"] := Cell(1250,20,112,34,"STOPPED",10,"FFC0CC","3A2531",true,true)
+    RoundControl(controls["runBadge"],16)
     Cell(188,76,1212,1,"",10,"FFFFFF","2C2E39")
+    ; Thin outlines occupy only their borders, so they never cover an action.
+    for page in pages {
+        if page = "Dashboard"
+            PanelOutline(page,206,88,686,468)
+        else if page = "Loadouts" || page = "Keybinds"
+            PanelOutline(page,206,88,1172,468)
+        else
+            for x in [206,602,998]
+                PanelOutline(page,x,88,380,468)
+    }
+    PanelOutline("",206,610,786,232)
+    PanelOutline("",998,610,380,232)
     BuildOverview()
     BuildPages()
     Cell(188,564,1212,1,"",10,"FFFFFF","30313E")
-    controls["session"] := Cell(222,573,610,34,"",11,"D9DDEB","121318",false,true)
-    controls["clock"] := Cell(833,573,529,34,"",11,"FFB0BF","121318",false,true,"Right")
-    Cell(222,619,127,31,"Activity log",13,"F4F4F8","121318",false,true)
-    Act(352,621,28,28,"?",ExplainSetting.Bind("Process log"),"3A2531","FFAFBF",10)
-    controls["logSize"] := Cell(389,619,100,32,"",10,"9398AC")
-    Act(493,617,100,35,"Open logs",OpenLogs,"3A2531","FFB0BF",10)
-    Act(600,617,93,35,"Export",ExportLog,"272934","DBDDE8",10)
-    Act(700,617,80,35,"Latest",LatestLog,"272934","DBDDE8",10)
-    Act(787,617,89,35,"Copy log",CopyHistory,"272934","DBDDE8",10)
-    Act(883,617,93,35,"Clear log",ClearHistory,"272934","DBDDE8",10)
-    desk.SetFont("s" UiPt(11) " w400","Consolas")
-    controls["history"] := desk.AddEdit(UiRect(222,664,754,164) " -E0x200 -Border Multi ReadOnly VScroll +Wrap cDBDDEA Background1B1D25")
+    controls["session"] := Cell(222,573,610,34,"",10,"AAAABD","121318")
+    controls["clock"] := Cell(833,573,529,34,"",10,"BEBDCD","121318",false,false,"Right")
+    Cell(222,619,127,31,"Activity",16,"F4F4F8","121318",false,true)
+    controls["logSize"] := Cell(364,619,106,32,"",10,"FF9DB0")
+    controls["details"] := Act(564,617,112,35,"Full log",ToggleDetails,"121318","D9D9E4",11)
+    Act(686,617,90,35,"Copy",CopyHistory,"121318","DBDDE8",11)
+    Act(786,617,90,35,"Clear",ClearHistory,"121318","DBDDE8",11)
+    Act(886,617,90,35,"More",LogOptions,"121318","DBDDE8",11)
+    vista.details := false, vista.rows := []
+    loop 3 {
+        y := 662+(A_Index-1)*56
+        vista.rows.Push(Cell(222,y,99,48,"",11,"ABADBE","121318"))
+        vista.rows.Push(Cell(325,y,649,48,"",12,A_Index=3 ? "87E5AC" : "E9E8F1","121318"))
+        if A_Index < 3
+            vista.rows.Push(Cell(222,y+52,754,1,"",9,"30313D","30313D"))
+    }
+    desk.SetFont("s" UiPt(11) " w400","Segoe UI")
+    controls["history"] := desk.AddEdit(UiRect(222,664,754,164) " Hidden -E0x200 -Border Multi ReadOnly VScroll +Wrap cDBDDEA Background1B1D25")
     DllCall("user32\SendMessageW","Ptr",controls["history"].Hwnd,"UInt",0xC5,"Ptr",2000000,"Ptr",0,"Ptr")
     DllCall("user32\SendMessageW","Ptr",controls["history"].Hwnd,"UInt",0xD3,"Ptr",3,"Ptr",UiPx(12)*65537,"Ptr")
-    Cell(1014,619,305,32,"Run controls",13,"F4F4F7","121318",false,true)
-    Act(1333,621,29,28,"?",ExplainSetting.Bind("Quick actions"),"3A2531","FFAFBF",11)
-    controls["primary"] := Act(1014,664,348,56,"",PageAction.Bind(true),"FF9DB0","2B151D",12)
-    controls["secondary"] := Act(1014,731,348,48,"",PageAction.Bind(false),"2B2D39","F3F3F6",11)
-    controls["hint"] := Cell(1014,790,348,38,"",10,"ACB1C6","121318",true)
-    controls["finishInf"] := Act(1014,789,348,42,"Finish Infinite  /  F7",FinishFromPanel,"3A2531","FFB0BF",11)
+    Cell(1014,619,280,32,"Controls",16,"F4F4F7","121318",false,true)
+    Act(1300,621,62,28,"Help",ExplainSetting.Bind("Quick actions"),"121318","A5A6BA",10)
+    controls["primary"] := Act(1014,664,348,56,"",PageAction.Bind(true),"FF90C7","251222",17)
+    controls["secondary"] := Act(1014,731,348,48,"",PageAction.Bind(false),"2B2D39","F3F3F6",13)
+    controls["hint"] := Cell(1014,790,348,38,"",11,"ACB1C6","121318",true)
+    controls["finishInf"] := Act(1014,789,348,42,"Finish Infinite  /  " ShortcutLabel(5),FinishFromPanel,"3A2531","FFB0BF",11)
     controls["finishInf"].Visible := false
     OnMessage(0x20,BoardCursor)
     OnMessage(0x21,BoardMouseActivate)
     UpdateRouteInfo()
     SelectPage("Dashboard")
     SyncPanel()
-    WriteLog("Atherls Macro " buildLabel " ready. AutoHotkey " A_AhkVersion ".")
+    WriteLog("Atherls Macro " buildLabel " ready.")
     if hookReadFailed
         WriteLog("Open Webhooks and add your URL again to resume Discord reports.")
     else if hookURL != ""
         WriteLog("Saved webhook loaded. Reward reports enabled.")
+    for hwnd,ctl in desk {
+        ctl.GetPos(&x,&y,&w,&h)
+        if vista.layout.Has(hwnd)
+            continue
+        vista.layout[hwnd] := {pt:InStr(ctl.Type,"Pic") ? 0 : (ctl = controls["history"] ? 11 : (ctl.Type = "Edit" ? 13 : 12))}
+        b := vista.layout[hwnd]
+        b.x := x/uiRatio, b.y := y/uiRatio, b.w := w/uiRatio, b.h := h/uiRatio
+    }
+    desk.OnEvent("Size",QueueBoardSize)
     desk.Show("w" UiPx(1400) " h" UiPx(850) " Center")
     SaveBoardBounds()
     LatestLog()
@@ -8273,8 +8643,43 @@ MakeDashboard() {
     SetTimer RefreshDesk, 1000
 }
 
-; Each tab uses rectangular child controls. Only the standalone game
-; overlay has a custom window region. Clear the shared tab area after
+QueueBoardSize(guiObj,state,w,h) {
+    if state != -1
+        SetTimer FitDashboard,-90
+}
+
+FitDashboard() {
+    global uiRatio
+    if WinGetMinMax("ahk_id " desk.Hwnd) = -1
+        return
+    desk.GetClientPos(,,&w,&h)
+    ratio := Min(w/1400,h/850)
+    if ratio < 0.55 || Abs(ratio-uiRatio)<0.001
+        return
+    Critical
+    ClosePreview()
+    uiRatio := ratio
+    for hwnd,ctl in desk {
+        if !vista.layout.Has(hwnd)
+            continue
+        b := vista.layout[hwnd]
+        if b.pt
+            ctl.SetFont("s" UiPt(b.pt))
+        ctl.Move(UiPx(b.x),UiPx(b.y),Max(1,UiPx(b.x+b.w)-UiPx(b.x)),Max(1,UiPx(b.y+b.h)-UiPx(b.y)))
+        if b.HasOwnProp("radius")
+            RoundControl(ctl,b.radius,b.outline)
+        if !b.pt {
+            try ctl.Value := "*w" UiPx(b.w) " *h" UiPx(b.h) " HBITMAP:" ReleaseBitmap(b.w>100 ? "scene" : "crest")
+        }
+    }
+    RefreshSettings()
+    DimPaintChoices()
+    RepaintTab()
+    SaveBoardBounds()
+    Critical "Off"
+}
+
+; Clear the shared tab area after
 ; switching pages, leaving the activity log and live controls untouched.
 RepaintTab() {
     if !DllCall("user32\IsWindowVisible","Ptr",desk.Hwnd) || DllCall("user32\IsIconic","Ptr",desk.Hwnd)
@@ -8346,14 +8751,16 @@ HomeItem(key,x,y,w,h,text,pt:=11,fg:="F3F4FA",bg:="1D1F29",bold:=false,align:=""
     item := OnPage("Dashboard",Cell(x,y,w,h,text,pt,fg,bg,align="Center",bold,align="Right" ? align : ""))
     if key != ""
         controls[key] := item
+    if text = "" && key = "" && w > 150 && h > 60
+        RoundControl(item,10)
     return item
 }
 
 BuildOverview() {
     pg := "Dashboard"
-    HomeItem("",222,93,186,36,"Game preview",14,"F7F7FC","121318",true)
-    HelpButton(pg,391,97,"Live Roblox preview")
-    HomeItem("feed",427,94,451,34,"Waiting for Roblox",10,"B9BCD1","121318",false,"Right")
+    HomeItem("",222,93,186,36,"Game preview",16,"F7F7FC","121318",true)
+    HelpButton(pg,410,97,"Live Roblox preview")
+    HomeItem("feed",444,94,434,34,"Waiting for Roblox",10,"B9BCD1","121318",false,"Right")
     try {
         pic := ReleaseBitmap("scene")
         view := desk.AddPicture(UiRect(222,142,656,369),"HBITMAP:" pic)
@@ -8361,14 +8768,16 @@ BuildOverview() {
     } catch {
         HomeItem("placeholder",222,142,656,369,"Roblox preview",18,"FFBDCA","211D2A",true,"Center")
     }
-    HomeItem("nowMode",222,519,194,37,"Waiting for Roblox",12,"FFA6B9","121318",true)
-    HomeItem("nowDetail",423,519,455,37,"Open Anime Dimensions in Roblox.",11,"C0C3D5","121318",false,"Right")
+    HomeItem("nowMode",222,515,194,36,"Waiting for Roblox",12,"FFA6B9","121318",true)
+    HomeItem("nowDetail",423,515,455,36,"Open Anime Dimensions in Roblox.",11,"C0C3D5","121318",false,"Right")
 
-    for i,label in ["Session time","Total runs","Recoveries"] {
+    HomeItem("",900,99,462,85,"")
+    for i,label in ["Session time","Runs","Recoveries"] {
         x := [900,1077,1225][i], w := [167,138,137][i]
-        HomeItem("",x,99,w,85,"")
-        HomeItem("",x+15,108,w-30,25,label,10,"B7BCD2","1D1F29",true)
-        HomeItem("metric" i,x+15,132,w-30,41,"0",18,i = 1 ? "F6F6FA" : (i = 2 ? "FFA7BA" : "88E4C5"),"1D1F29",true)
+        if i > 1
+            HomeItem("",x,110,1,63,"",10,"FFFFFF","41424D")
+        HomeItem("",x+15,108,w-30,25,label,11,"B7BCD2","1D1F29",true)
+        HomeItem("metric" i,x+15,132,w-30,41,"0",20,i = 1 ? "F6F6FA" : (i = 2 ? "FFA7BA" : "88E4C5"),"1D1F29",true)
     }
     HomeItem("",900,195,462,78,"")
     for i,label in ["Raids","Infinite","Dimensions","Speed","Daily"] {
@@ -8378,23 +8787,23 @@ BuildOverview() {
         if i > 1
             HomeItem("",x,213,1,42,"",10,"FFFFFF","363948")
     }
+    HomeItem("",900,287,462,106,"")
+    HomeItem("",1130,299,1,81,"",10,"FFFFFF","41424D")
     for i,label in ["Hourly raid","Speed Raid"] {
         x := (i = 1 ? 900 : 1137), tint := (i = 1 ? "FFA6BF" : "B9ADFF")
-        HomeItem("",x,287,225,106,"")
         HomeItem("",x+15,296,194,25,label,11,tint,"1D1F29",true)
-        HomeItem("timer" i,x+15,322,194,36,"--:--",17,"F9F9FC","1D1F29",true)
+        HomeItem("timer" i,x+15,322,194,36,"--:--",18,i=1 ? "F9F9FC" : "86E8B4","1D1F29",true)
         HomeItem("when" i,x+15,360,194,24,"",10,"B7BCD1")
     }
     HomeItem("",900,407,462,143,"")
-    HomeItem("",917,416,214,28,"Session rewards",12,"F5F5FC","1D1F29",true)
+    HomeItem("",917,416,214,28,"Rewards",14,"F5F5FC","1D1F29",true)
     HelpButton(pg,1319,416,"Session rewards")
     HomeItem("",917,453,427,1,"",10,"FFFFFF","343747")
     for i,label in ["Raid tokens","Snowflakes","Trait rerolls","Gems"] {
         x := (Mod(i,2) ? 918 : 1137), y := (i <= 2 ? 463 : 503)
         hue := ["FF99AF","8DD5FF","C5AEFF","79E1C5"][i]
-        HomeItem("",x,y+11,8,8,"",9,hue,hue)
-        HomeItem("",x+16,y,112,30,label,10,"D2D4E3")
-        HomeItem("gain" i,x+123,y,84,30,"-",11,hue,"1D1F29",true,"Right")
+        HomeItem("",x,y,118,30,label,11,"E3E3EC")
+        HomeItem("gain" i,x+119,y,78,30,"-",11,hue,"1D1F29",true,"Right")
     }
     BuildDisplay()
 }
@@ -8402,7 +8811,7 @@ BuildOverview() {
 BuildDisplay() {
     p := "Display"
     Pane(p,222,"01","Status overlay")
-    controls["showHUD"] := PgButton(p,222,175,348,"",DisplayChange.Bind("Overlay"))
+    ModeSwitch(p,222,175,"showHUD","Status overlay",DisplayChange.Bind("Overlay"))
     PgText(p,222,238,"Compact view in smaller windows.")
     PgText(p,222,287,"Position on the left edge",true)
     for i,title in ["Upper","Middle","Lower"]
@@ -8411,7 +8820,7 @@ BuildDisplay() {
     PgText(p,222,441,"It hides when you leave Roblox.")
     PgText(p,222,480,"Changes are saved on this PC.")
     Pane(p,618,"02","Second monitor")
-    controls["mirror"] := PgButton(p,618,175,348,"",DisplayChange.Bind("Mirror"))
+    ModeSwitch(p,618,175,"mirror","Live dashboard",DisplayChange.Bind("Mirror"))
     controls["screenCount"] := PgText(p,618,240,"",true)
     PgText(p,618,288,"The dashboard stays live on a free")
     PgText(p,618,321,"screen during the hourly loop.")
@@ -8452,15 +8861,14 @@ DisplayChange(key,value:=0,*) {
 }
 
 DisplayLabels() {
-    controls["showHUD"].Text := "Status overlay     " (vista.overlay ? "ON" : "OFF")
-    controls["mirror"].Text := "Live dashboard     " (vista.mirror ? "ON" : "OFF")
+    SwitchState("showHUD",vista.overlay)
+    SwitchState("mirror",vista.mirror)
     total := MonitorGetCount()
     controls["screenCount"].Text := total = 1 ? "One screen detected" : total " screens detected"
     loop 3 {
         ctl := controls["anchor" A_Index]
         active := vista.position = A_Index
-        ctl.Opt("Background" (active ? "FF9DB0" : "2B2D39"))
-        ctl.SetFont("c" (active ? "2B151D" : "E7E8EE"))
+        SurfaceStyle(ctl,(active ? "FF95BE" : "2B2D39"),(active ? "2B151D" : "E7E8EE"))
         ctl.Redraw()
     }
 }
@@ -8511,12 +8919,9 @@ LiveMode() {
 }
 
 PanelSummary() {
-    if selectedPage != "Dashboard"
-        return "Completed runs    " counts.runs "      /      Between raids    " filler
-    return "Reconnect   " (rescue.Reconnect && raidLink != "Off" ? "On" : "Off")
-        . "      /      Anti-AFK   " (antiAfk ? "On" : "Off")
-        . "      /      Overlay   " (vista.overlay && !vista.quiet ? "On" : "Off")
-        . "      /      Daily   " (dailyEnabled ? "On" : "Off")
+    if selectedPage = "Dashboard"
+        return "Auto reconnect     " (rescue.Reconnect && raidLink != "Off" ? "On" : "Off") "           Daily Challenge     " (dailyEnabled ? "On" : "Off")
+    return "Runs     " counts.runs "           Between raids     " filler
 }
 
 BoardSchedule() {
@@ -8539,7 +8944,7 @@ BoardSchedule() {
         speed := "Due", note := "At the next break"
     else
         speed := "Check lobby", note := "Cooldown unknown"
-    return {raid:raid,info:info,speed:speed,note:note,time:ReportDuration(now-totals.start)}
+    return {raid:raid,info:info,speed:speed,note:note,time:ReportDuration(SessionMs())}
 }
 
 UpdateOverview(tick) {
@@ -8557,7 +8962,7 @@ UpdateOverview(tick) {
     for i,idx in [1,2,3,7]
         BoardPut("gain" i,totals.reads[idx] ? SumLabel(totals,idx) : Chr(0x2014))
     mode := LiveMode()
-    BoardPut("nowMode",running ? mode : "Between raids")
+    BoardPut("nowMode",running ? mode : "Selected mode")
     scheduled := mode = "Raid" || mode = "Speed Raid" || mode = "Infinite" || mode = "Dimensions" ? mode : filler
     if mode = "Daily challenge"
         scheduled := "Daily Challenge"
@@ -8572,13 +8977,162 @@ UiRect(x,y,w,h) => "x" UiPx(x) " y" UiPx(y) " w" Max(1,UiPx(x+w)-UiPx(x)) " h" M
 Cell(x,y,w,h,caption,pt:=10,fg:="DADAE2",bg:="121318",center:=false,bold:=false,align:="",face:="Segoe UI") {
     opts := UiRect(x,y,w,h) " +0x4280 Background" bg " c" fg
     opts .= center ? " Center" : " " align
-    weightOpt := bold ? " w600" : " w400"
+    weightOpt := bold ? " w650 q5" : " w400 q5"
     desk.SetFont("s" UiPt(pt) weightOpt,face)
-    return desk.AddText(opts,caption)
+    item := desk.AddText(opts,caption)
+    vista.layout[item.Hwnd] := {pt:pt,x:x,y:y,w:w,h:h,center:center,fill:bg,ink:fg}
+    return item
+}
+
+RoundControl(ctl,radius:=8,outline:=false) {
+    b := vista.layout[ctl.Hwnd]
+    if ctl.Type != "Text"
+        return
+    b.radius := radius, b.outline := outline
+    ; Native STATIC controls can ignore their clipping regions during repaint.
+    ; Paint the actual curve, including its corners, in every drawing context.
+    style := DllCall("GetWindowLongW","Ptr",ctl.Hwnd,"Int",-16,"UInt")
+    if (style & 15) != 13
+        DllCall("SetWindowLongW","Ptr",ctl.Hwnd,"Int",-16,"UInt",(style & ~15) | 13)
+}
+
+PanelOutline(page,x,y,w,h) {
+    line := Cell(x,y,w,h,"",10,"42434F","121318")
+    RoundControl(line,12,true)
+    if page != ""
+        OnPage(page,line)
+}
+
+SmoothSurface(dc,b,w,h,d) {
+    static token := 0, module := 0
+    if !token {
+        if !module
+            module := DllCall("LoadLibraryW","Str","gdiplus.dll","Ptr")
+        startup := Buffer(A_PtrSize=8 ? 24 : 16,0)
+        NumPut("UInt",1,startup)
+        if !module || DllCall("gdiplus\GdiplusStartup","Ptr*",&token,"Ptr",startup,"Ptr",0)
+            return false
+        OnExit(EndSurfaces.Bind(token,module))
+    }
+    g := 0, path := 0, fill := 0, stroke := 0, knob := 0
+    try {
+        if DllCall("gdiplus\GdipCreateFromHDC","Ptr",dc,"Ptr*",&g)
+            return false
+        DllCall("gdiplus\GdipSetSmoothingMode","Ptr",g,"Int",4)
+        if DllCall("gdiplus\GdipCreatePath","Int",0,"Ptr*",&path)
+            return false
+        d := Min(d,w-1,h-1)
+        loop 4 {
+            x := A_Index=2 || A_Index=3 ? w-1-d : 0
+            y := A_Index>2 ? h-1-d : 0
+            DllCall("gdiplus\GdipAddPathArcI","Ptr",path,"Int",x,"Int",y,"Int",d,"Int",d,"Float",90+A_Index*90,"Float",90)
+        }
+        DllCall("gdiplus\GdipClosePathFigure","Ptr",path)
+        if !b.outline {
+            DllCall("gdiplus\GdipCreateSolidFill","UInt",Integer("0xFF" b.fill),"Ptr*",&fill)
+            DllCall("gdiplus\GdipFillPath","Ptr",g,"Ptr",fill,"Ptr",path)
+        }
+        if b.outline || b.fill="2B2D39" {
+            DllCall("gdiplus\GdipCreatePen1","UInt",b.outline ? 0xFF484955 : 0xFF555663,"Float",1,"Int",2,"Ptr*",&stroke)
+            DllCall("gdiplus\GdipDrawPath","Ptr",g,"Ptr",stroke,"Ptr",path)
+        }
+        if b.HasOwnProp("on") {
+            pad := Max(2,UiPx(3)), size := h-1-2*pad
+            DllCall("gdiplus\GdipCreateSolidFill","UInt",0xFFFFFFFF,"Ptr*",&knob)
+            DllCall("gdiplus\GdipFillEllipseI","Ptr",g,"Ptr",knob,"Int",b.on ? w-h+pad : pad,"Int",pad,"Int",size,"Int",size)
+        }
+        return true
+    } finally {
+        if knob
+            DllCall("gdiplus\GdipDeleteBrush","Ptr",knob)
+        if fill
+            DllCall("gdiplus\GdipDeleteBrush","Ptr",fill)
+        if stroke
+            DllCall("gdiplus\GdipDeletePen","Ptr",stroke)
+        if path
+            DllCall("gdiplus\GdipDeletePath","Ptr",path)
+        if g
+            DllCall("gdiplus\GdipDeleteGraphics","Ptr",g)
+    }
+}
+
+EndSurfaces(token,module,*) {
+    OnMessage(0x2B,PaintSurface,0)
+    DllCall("gdiplus\GdiplusShutdown","Ptr",token)
+    DllCall("FreeLibrary","Ptr",module)
+}
+
+SurfaceColor(rgb) {
+    n := Integer("0x" rgb)
+    return ((n & 255)<<16) | (n & 0xFF00) | (n>>16)
+}
+
+SurfaceStyle(c,bg,fg) {
+    b := vista.layout[c.Hwnd]
+    b.fill := bg, b.ink := fg
+    c.Redraw()
+}
+
+PaintSurface(wp,lp,msg,hwnd) {
+    if hwnd != desk.Hwnd || !lp || NumGet(lp,0,"UInt") != 5
+        return
+    off := A_PtrSize=8 ? 24 : 20
+    id := NumGet(lp,off,"Ptr")
+    if !vista.layout.Has(id)
+        return
+    b := vista.layout[id]
+    if !b.HasOwnProp("radius")
+        return
+    dc := NumGet(lp,off+A_PtrSize,"Ptr"), rect := lp+off+2*A_PtrSize
+    w := NumGet(rect,8,"Int"), h := NumGet(rect,12,"Int")
+    d := Min(w,h,Max(2,UiPx(b.radius*2)))
+    saved := DllCall("SaveDC","Ptr",dc)
+    if !saved
+        return
+    try {
+        brush := DllCall("GetStockObject","Int",18,"Ptr")
+        DllCall("SelectObject","Ptr",dc,"Ptr",brush,"Ptr")
+        DllCall("SetDCBrushColor","Ptr",dc,"UInt",b.x<188 ? 0x1F1918 : 0x181312)
+        if !b.outline
+            DllCall("FillRect","Ptr",dc,"Ptr",rect,"Ptr",brush)
+        if b.outline || b.fill != "121318" && b.fill != "18191F" {
+            if !SmoothSurface(dc,b,w,h,d) && !b.outline {
+                DllCall("SetDCBrushColor","Ptr",dc,"UInt",SurfaceColor(b.fill))
+                DllCall("FillRect","Ptr",dc,"Ptr",rect,"Ptr",brush)
+            } else if b.outline || b.HasOwnProp("on")
+                return 1
+        }
+        buf := Buffer(1024,0)
+        if !DllCall("GetWindowTextW","Ptr",id,"Ptr",buf,"Int",512)
+            return 1
+        font := DllCall("SendMessageW","Ptr",id,"UInt",0x31,"Ptr",0,"Ptr",0,"Ptr")
+        DllCall("SelectObject","Ptr",dc,"Ptr",font,"Ptr")
+        DllCall("SetBkMode","Ptr",dc,"Int",1)
+        DllCall("SetTextColor","Ptr",dc,"UInt",DllCall("IsWindowEnabled","Ptr",id) ? SurfaceColor(b.ink) : 0xABA09D)
+        DllCall("DrawTextW","Ptr",dc,"Ptr",buf,"Int",-1,"Ptr",rect,"UInt",0x8824 | b.center)
+    } finally {
+        DllCall("RestoreDC","Ptr",dc,"Int",saved)
+    }
+    return 1
+}
+
+ModeSwitch(page,x,y,key,label,callback) {
+    OnPage(page,Act(x,y,254,42,label,callback,"121318","F4F4FA",13,"Segoe UI",false))
+    pill := OnPage(page,Act(x+286,y+5,62,32,"",callback,"383B49","FFFFFF",18,"Segoe UI Symbol",false))
+    RoundControl(pill,16)
+    controls[key] := pill
+}
+
+SwitchState(key,enabled) {
+    ctl := controls[key]
+    vista.layout[ctl.Hwnd].on := enabled
+    ctl.Text := enabled ? "On" : "Off"
+    SurfaceStyle(ctl,enabled ? "68ED9C" : "393B49","FFFFFF")
 }
 
 Act(x,y,w,h,caption,action,bg:="2B2D39",fg:="F3F3F6",pt:=10,face:="Segoe UI",center:=true) {
     item := Cell(x,y,w,h,caption,pt,fg,bg,center,true,"",face)
+    RoundControl(item,w <= 30 ? 14 : 9)
     item.OnEvent("Click",action)
     vista.actions[item.Hwnd] := true
     return item
@@ -8591,16 +9145,16 @@ OnPage(page,item) {
 }
 
 PgText(page,x,y,caption,heading:=false,w:=348) {
-    return OnPage(page,Cell(x,y,w,31,caption,heading ? 12 : 11,heading ? "F4F4F8" : "B9BED1","121318",false,heading))
+    return OnPage(page,Cell(x,y,w,31,caption,heading ? 14 : 11,heading ? "F4F4F8" : "C9C8D9","121318",false,heading))
 }
 
 PgButton(page,x,y,w,caption,action,pink:=false) {
-    return OnPage(page,Act(x,y,w,46,caption,action,pink ? "FF9DB0" : "2B2D39",pink ? "2B151D" : "F3F3F6",11))
+    return OnPage(page,Act(x,y,w,46,caption,action,pink ? "FF95BE" : "2B2D39",pink ? "2B151D" : "F3F3F6",w >= 150 ? 13 : 12))
 }
 
 ; Small help buttons with examples that do not change any settings.
 HelpButton(page,x,y,topic) {
-    return OnPage(page,Act(x,y,29,28,"?",ExplainSetting.Bind(topic),"3A2531","FFB0BF",11))
+    return OnPage(page,Act(x,y,29,28,"?",ExplainSetting.Bind(topic),"121318","9899B0",10))
 }
 
 ExplainSetting(topic,*) {
@@ -8626,13 +9180,13 @@ HelpText(topic) {
         case "Check screen":
             return "Show the battle timer, the Bag with its loadout list open, PLAY, the mode menu, Group Finder, the raid badge or raid results in Roblox and click Check screen. It reads two frames without clicking. The Raid target is in Roblox client coordinates. For best results use 1920 x 1080. Other aspect ratios and UI scales may change the layout."
         case "Updates":
-            return "Checks public GitHub releases at startup and every six hours while idle. You can decline and use Check for updates later. Installation needs a writable folder and a normal Windows account. The old script is kept as a .bak beside your file. To roll back, close the macro and rename the backup to end in .ahk."
+            return "Checks public GitHub releases at startup and every six hours while idle. Background checks only change the status on About. Click Check for updates to review and install. Installation needs a writable folder and a normal Windows account. The old script is kept as a .bak beside your file. To roll back, close the macro and rename the backup to end in .ahk."
         case "Hourly rotation","Play between raids":
             return "Start in the lobby or during Infinite. Keep Auto and the timer visible. The macro joins an hourly Raid during the first ten minutes of the hour. A ready Speed Raid runs next. Between raids, choose Infinite for in-game Auto or Dimensions for a recorded route.`n`nClick Start hourly loop to keep playing. Stop run ends the loop."
         case "Daily Raid Challenge":
             return "Turn this on to check the daily challenge from the lobby. It only starts when the reward looks available. The entry is saved when Start is pressed. The daily check resets at midnight UTC, usually 7 PM EST.`n`nThe challenge uses your Raid loadout unless you choose another one in Loadouts."
         case "Between raids":
-            return "The minute buttons tell the macro when to prepare for the next hourly Raid. Infinite uses timed resets. Dimensions finishes the current fight and leaves on the rewards screen.`n`nEach mode remembers its own minute. A Speed Raid already in progress finishes first."
+            return "The minute buttons tell the macro when to prepare for the next hourly Raid. Infinite uses timed resets. Dimensions finishes the current fight. At cutoff both modes capture rewards and rejoin through the selected App or Browser link. Off uses Leave.`n`nEach mode remembers its own minute. A Speed Raid already in progress finishes first."
         case "Finish Infinite at":
             return "Choose :57 or :59. At 8:57 or 8:59, for example, the macro starts resetting your character to finish Infinite before the next raid.`n`nChoose :57 for more time to reset and load. Choose :59 to play longer. A slow return may put you into the raid window a little late."
         case "Stop replaying Dimensions at":
@@ -8644,7 +9198,7 @@ HelpText(topic) {
         case "Raid and recovery":
             return "Choose how Roblox should reopen after a stuck hourly raid search. Test the link from the lobby. You can also turn on a brief movement during idle waits.`n`nKeep Roblox in front. If the panel pauses the run, click Resume."
         case "Stalled Group Finder":
-            return "If a raid search stalls for 125 seconds, the macro looks for the lobby or Group Finder before trying to rejoin.`n`nClick Raid rejoin to cycle through App, Browser or Off. App opens Roblox directly. Browser uses the website and may ask permission. Test link tries your choice now. There are at most two rejoin requests per raid hour."
+            return "If a raid search stalls for 125 seconds, the macro looks for the lobby or Group Finder before trying to rejoin.`n`nClick Raid rejoin to cycle through App, Browser or Off. App opens Roblox directly. Browser uses the website and may ask permission. Test link tries your choice now. There are at most two rejoin requests per raid hour.`n`nDimensions also uses this link if rewards are missing 30 seconds after playback. Two retries are allowed in ten minutes. Off disables link recovery."
         case "Prevent idle disconnects":
             return "When enabled, the macro briefly presses W during eligible waits about every five minutes. This can move your character. Turn it off if that movement affects your route. It does not restore a disconnected game."
         case "Rotation":
@@ -8666,7 +9220,7 @@ HelpText(topic) {
         case "Share recordings":
             return "To share, choose a saved slot and click Export. Send the .adr file along with your team and starting view.`n`nTo use one, select a slot, click Import and review the map and difficulty. Use Join and replay once from the lobby to test it. Only load files you trust. Never run a script somebody sends as a recording."
         case "Record a run","Record a Dimension":
-            return "Choose the map, difficulty and slot first. Turn off Auto Play, Auto Retry and Shift Lock. From the lobby, choose Join and record. If already inside, choose Record here or F4. This skips timer detection.`n`nWait for REC, then play only the fight. Do not move the mouse or right-click. Rewards or F2 finish and save. Match your original camera when replaying."
+            return "Choose the map, difficulty and slot first. Turn off Auto Play, Auto Retry and Shift Lock. From the lobby, choose Join and record. If already inside, choose Record here or " ShortcutLabel(4) ". This skips timer detection.`n`nWait for REC, then play only the fight. Do not move the mouse or right-click. Rewards or " ShortcutLabel(2) " finish and save. Match your original camera when replaying."
         case "Automatic reports":
             return "Results save a cropped reward image per mode. A saved webhook also receives the session report. Failure alerts are separate and optional. Check the process log for delivery errors."
         case "Discord webhook":
@@ -8674,19 +9228,19 @@ HelpText(topic) {
         case "Failure alerts":
             return "Set a webhook first. Enter a Discord user ID if you want a ping. Turn on Full-screen alerts to send a picture of the entire monitor containing Roblox when the run fails. Background or unavailable windows get a text alert only. Use a private channel and check for sensitive details before sharing. Changing the webhook turns this option off. Repeated errors are limited to prevent spam. Test reports never ping."
         case "Auto recovery":
-            return "Reconnect checks for Roblox internet error 277 and uses the App or Browser link from Modes. Off disables the link. The macro waits for a stable lobby and checks the time again. It limits network rejoins to two per ten minutes. Other errors do not trigger the link. Refocus brings the game back during a run. Pause to use another app. Close chat and player list checks for open Roblox panels before clicking."
+            return "During rotation, Auto reconnect uses the Raid rejoin link after two matching Roblox disconnect checks. It allows two reconnects in ten minutes. Unrecognized dialogs stop the run. Turn the link off in Modes to disable all automatic rejoins."
         case "What gets sent":
-            return "Verified runs send a cropped image and a report with session totals and a last-hour graph. The daily challenge adds a run to the next report. The graphs track raid tokens, snowflakes, trait rerolls and gems. Speed Raid tokens join the raid token total.`n`nOnly visible rewards count. Unreadable currencies stay out of totals. Rare drops appear only after a match. A recognized orb or ticket with no readable quantity counts once. Christmas accessories and mythic cards count even if sold. Test reports leave session totals unchanged."
+            return "Verified runs send a cropped image and a report with session totals and a last-hour graph. Verified daily rewards get a report when you return to the lobby. The graphs track raid tokens, snowflakes, trait rerolls and gems. Speed Raid tokens join the raid token total.`n`nOnly visible rewards count. Unreadable currencies stay out of totals. Rare drops appear only after a match. A recognized orb or ticket with no readable quantity counts once. Christmas accessories and mythic cards count even if sold. Test reports leave session totals unchanged."
         case "From the lobby":
             return "Pick a single run to test joining, fighting and returning. These buttons start real runs. Make sure the correct loadout and route are selected first."
         case "Already in battle":
             return "In a Raid or Infinite, use the Auto check to turn on Auto if needed. In a Dimension, Replay recording once plays the selected combat route from your current position."
         case "Setup checks":
             return "Check screen reads the game without clicking. You can also test your webhook, rejoin link or loadouts. No hourly loop is started."
-        case "Starting the loop":
+        case "Getting started":
             return "Use 1920 x 1080 when possible. Other sizes from 960 x 540 are experimental. Try Check screen in Tests. Close game menus and turn off Auto Retry. Webhooks includes automatic panel closing and refocus settings. Pick your activity in Modes, then click Start hourly loop."
         case "Manage a run","Quick actions":
-            return "Start hourly loop repeats until you stop it. A one-run test ends after one activity. Restore a minimized panel to pause. On a second screen, click Pause. Then choose Resume or Stop run.`n`nFinish Infinite starts the reset sequence early. F1 checks for an active fight before opening the lobby."
+            return "Start macro repeats until you stop it. A one-run test ends after one activity. Restore a minimized panel to pause. On a second screen, click Pause. Then choose Resume or Stop run.`n`nFinish Infinite starts the reset sequence early. " ShortcutLabel(1) " checks for an active fight before opening the lobby."
         case "Community":
             return "Join the Discord server for updates and help. To share a route, export it from Dimensions and post just the .adr file. Never post your webhook or settings file."
         case "Creator links":
@@ -8696,7 +9250,7 @@ HelpText(topic) {
         case "Live Roblox preview":
             return "The dashboard shows a read-only Windows preview of Roblox. Your game stays at its original resolution. Leave Roblox open and use the game window for controls. Display lets you set up a second screen."
         case "Session rewards":
-            return "These four amounts use the same confirmed readings as your webhook. A dash means no amount has been read yet. Run counts include completed runs even when a reward could not be read. Session time starts when the macro opens. Changing the webhook starts a new session. Recoveries count successful refocuses and rejoins."
+            return "These four amounts use the same confirmed readings as your webhook. A dash means no amount has been read yet. Run counts include completed runs even when a reward could not be read. Start macro begins a new session. Pauses do not count. Stop freezes the timer until the next start. Changing the webhook clears the session. Recoveries count successful refocuses and rejoins."
         case "Status overlay":
             return "The panel shows activity, time, runs and raids. It hides on small game areas to keep buttons and reward images clear. It ignores clicks. Choose an upper, middle or lower position on the left edge of Roblox, or turn it off. Speed Raid shows a check time until the game confirms availability."
         case "Second monitor":
@@ -8710,10 +9264,28 @@ HelpText(topic) {
 }
 
 
+ModeHelp(x,*) {
+    topics := x=222 ? ["Hourly rotation","Play between raids","Daily Raid Challenge"]
+        : x=618 ? ["Between raids","Finish time","Between raids settings"]
+        : ["Raid and recovery","Hourly raid","Stalled Group Finder","Prevent idle disconnects"]
+    options := Menu()
+    for topic in topics
+        options.Add(topic,ExplainSetting.Bind(topic))
+    options.Show()
+}
+
 Pane(page,x,ordinal,caption) {
-    OnPage(page,Cell(x,100,38,34,ordinal,11,"FFADBC","3A2531",true,true))
-    OnPage(page,Cell(x+50,96,261,42,caption,14,"F4F4F8","121318",false,true))
-    HelpButton(page,x+319,103,caption)
+    title := caption
+    if page = "Modes"
+        title := x = 222 ? "Game modes" : x = 618 ? "Infinite settings" : "Raids & rejoining"
+    head := OnPage(page,Cell(x,96,page = "Modes" ? 293 : 315,44,title,18,"F6F6FA","121318",false,true))
+    if page = "Modes" && x = 618
+        controls["betweenHeading"] := head
+    if page = "Modes" {
+        controls["modeHead" x] := head
+        OnPage(page,Act(x+296,102,52,32,"Help",ModeHelp.Bind(x),"121318","BDBBCB",10))
+    } else
+        HelpButton(page,x+319,103,caption)
     OnPage(page,Cell(x,148,348,1,"",10,"FFFFFF","323440"))
 }
 
@@ -8736,13 +9308,6 @@ OpenCommunity(url, *) {
     }
 }
 
-ShortcutRow(x,y,key,action,note) {
-    page := "Keybinds"
-    OnPage(page,Cell(x,y,94,35,key,11,"FFB0BF","3A2531",true,true))
-    OnPage(page,Cell(x+108,y,240,35,action,12,"F6F6FB","121318",false,true))
-    PgText(page,x,y+40,note)
-}
-
 BuildKeybinds() {
     p := "Keybinds"
     for i,title in ["Run controls","In Roblox","Macro controls"] {
@@ -8750,17 +9315,20 @@ BuildKeybinds() {
         OnPage(p,Cell(x,100,348,38,title,14,"F4F4F8","121318",false,true))
         OnPage(p,Cell(x,148,348,1,"",10,"FFFFFF","323440"))
     }
-    ShortcutRow(222,177,"F1","Start hourly loop","Focus Roblox before starting.")
-    ShortcutRow(222,292,"F2","Stop or save","During REC, F2 saves the recording.")
-    ShortcutRow(222,407,"F3","Pause or resume","Focus Roblox during a rotation.")
-    ShortcutRow(618,177,"F4","Record here","Use inside a Dimension fight.")
-    ShortcutRow(618,292,"F7","Finish Infinite","Starts resets during active Infinite.")
-    PgText(p,618,407,"Before recording",true)
-    PgText(p,618,447,"Select your map, difficulty and slot.")
-    PgText(p,618,479,"Wait for REC before moving.")
-    ShortcutRow(1014,177,"F5","Restart macro","When idle, focus Roblox or the panel.")
-    ShortcutRow(1014,292,"Ctrl+F10","Edit webhook","Available when the macro is idle.")
-    ShortcutRow(1014,407,"Ctrl+F12","Exit macro","Save any recording before exiting.")
+    for i,title in shortcuts.names {
+        x := i <= 3 ? 222 : i <= 5 ? 618 : 1014
+        y := 164 + (i <= 3 ? i-1 : i <= 5 ? i-4 : i-6)*96
+        PgText(p,x,y,title,true)
+        desk.SetFont("s" UiPt(11) " w400","Segoe UI")
+        field := desk.AddHotkey(UiRect(x,y+35,348,36),shortcuts.keys[i])
+        shortcuts.fields.Push(OnPage(p,field))
+    }
+    PgText(p,618,356,"Select a field, then press a key.")
+    PgText(p,618,388,"Ctrl, Alt and Shift are optional.")
+    PgText(p,618,420,"Gameplay keys are reserved.")
+    PgButton(p,222,486,169,"Save changes",SaveShortcuts.Bind(false),true)
+    PgButton(p,401,486,169,"Restore defaults",SaveShortcuts.Bind(true))
+    controls["keyNote"] := OnPage(p,Cell(618,486,744,46,"Stop and Exit work outside Roblox. Choose shortcuts with care.",11,"FFB0BF","121318"))
 }
 
 BuildPages() {
@@ -8769,64 +9337,56 @@ BuildPages() {
     p := "Modes"
     Pane(p,222,"01","Hourly rotation")
     PgText(p,222,164,"Play between raids",true,309)
-    HelpButton(p,541,165,"Play between raids")
     for i, name in ["Infinite","Dimensions"]
         controls["fill" name] := PgButton(p,222+(i-1)*179,207,169,name,ChooseFiller.Bind(name))
     controls["speedMode"] := PgButton(p,222,263,348,"",SelectPage.Bind("Speed Raid"))
     controls["raidMain"] := PgButton(p,222,319,348,"",SelectPage.Bind("Loadouts"))
-    PgText(p,222,371,"Raids open at :00 and close at :10.")
+    PgText(p,222,371,"Raids open for 10 min each hour.")
     OnPage(p,Cell(222,410,348,1,"",10,"FFFFFF","323440"))
-    PgText(p,222,416,"Daily Raid Challenge",true,309)
-    HelpButton(p,541,417,"Daily Raid Challenge")
-    controls["dailyToggle"] := PgButton(p,222,453,348,"",ToggleDaily)
-    controls["dailyHint"] := PgText(p,222,509,"")
+    ModeSwitch(p,222,428,"dailyToggle","Daily Challenge",ToggleDaily)
+    controls["dailyHint"] := PgText(p,222,478,"")
     Pane(p,618,"02","Between raids")
     controls["fillerTitle"] := PgText(p,618,164,"",true,309)
-    HelpButton(p,937,165,"Finish time")
     for i, minute in [55,57,59]
         controls["minute" minute] := PgButton(p,618+(i-1)*118,207,112,":" minute,ChooseMinute.Bind(minute))
-    controls["fillerDetail"] := PgText(p,618,268,"",true,309)
-    HelpButton(p,937,269,"Between raids settings")
+    controls["fillerDetail"] := PgText(p,618,303,"",true,309)
     desk.SetFont("s" UiPt(13) " w500","Segoe UI")
-    controls["gapEdit"] := OnPage(p,desk.AddEdit(UiRect(618,311,200,46) " Center Number Limit9 cF4F4F8 Background121317",resetGap//1000))
-    controls["gapSave"] := PgButton(p,828,311,138,"Save",ApplyInterval.Bind(true),true)
-    controls["editRoute"] := PgButton(p,618,311,348,"Map, difficulty and recorder",SelectPage.Bind("Dimensions"),true)
-    controls["fillerHelp"] := PgText(p,618,373,"")
-    controls["pickupHint"] := PgText(p,618,422,"Start also detects active Infinite runs.")
-    controls["dimHint"] := PgText(p,618,425,"Finish the last run, then leave.")
+    controls["gapEdit"] := OnPage(p,desk.AddEdit(UiRect(618,351,200,42) " -E0x200 -Border Center Number Limit9 cF4F4F8 Background292A34",resetGap//1000))
+    vista.layout[controls["gapEdit"].Hwnd] := {x:618,y:351,w:200,h:42,pt:13}
+
+    controls["gapSave"] := PgButton(p,828,349,138,"Save",ApplyInterval.Bind(true),true)
+    controls["editRoute"] := PgButton(p,618,349,348,"Choose map or record a run",SelectPage.Bind("Dimensions"),true)
+    controls["fillerHelp"] := PgText(p,618,406,"")
+    controls["pickupHint"] := PgText(p,618,257,"")
+    controls["dimHint"] := PgText(p,618,257,"")
     controls["fillerMain"] := PgButton(p,618,482,348,"",SelectPage.Bind("Loadouts"))
     Pane(p,1014,"03","Raid and recovery")
     PgText(p,1014,164,"Hourly raid",true,309)
-    HelpButton(p,1333,165,"Hourly raid")
     desk.SetFont("s" UiPt(12) " w500","Segoe UI")
-    raidPick := desk.AddDropDownList("x" UiPx(1014) " y" UiPx(201) " w" UiPx(348) " r11 Choose" raidChoice " c181920",raidNames)
-    raidPick.OnEvent("Change",ChooseHourlyRaid)
-    controls["raidPick"] := OnPage(p,raidPick)
-    PgText(p,1014,249,"Stalled Group Finder",true,309)
-    HelpButton(p,1333,250,"Stalled Group Finder")
+    controls["raidPick"] := desk.AddDropDownList("Hidden x0 y0 w1 Choose" raidChoice,raidNames)
+    controls["raidChoiceButton"] := PgButton(p,1014,201,348,raidNames[raidChoice] "     ▾",PickGameOption.Bind(true))
+    PgText(p,1014,252,"Rejoin using",true,309)
     controls["raidLink"] := PgButton(p,1014,289,228,"",ToggleRaidLink)
     controls["testLink"] := PgButton(p,1252,289,110,"Test link",TestRaidLink)
-    controls["raidHint"] := PgText(p,1014,342,"")
-    PgText(p,1014,374,"Test link may reopen Roblox.")
-    PgText(p,1014,414,"Prevent idle disconnects",true,309)
-    HelpButton(p,1333,415,"Prevent idle disconnects")
-    controls["afk"] := PgButton(p,1014,454,348,"",ToggleAntiAfk)
-    PgText(p,1014,508,"Auto recovery is in Webhooks.")
+    controls["raidHint"] := PgText(p,1014,348,"")
+    OnPage(p,Cell(1014,399,348,1,"",10,"FFFFFF","323440"))
+    ModeSwitch(p,1014,428,"afk","Prevent idle kicks",ToggleAntiAfk)
+    PgText(p,1014,480,"Move every 5 minutes.",false,295)
 
     p := "Speed Raid"
     Pane(p,222,"01","Rotation")
-    controls["speedToggle"] := PgButton(p,222,175,348,"",SpToggle.Bind("Enabled"))
-    PgText(p,222,248,"30 minutes from Speed Raid rewards.")
+    ModeSwitch(p,222,175,"speedToggle","Play Speed Raids",SpToggle.Bind("Enabled"))
+    PgText(p,222,248,"Ready 30 min after rewards.")
     PgText(p,222,284,"Runs before Infinite or Dimensions.")
     PgText(p,222,320,"An active Speed Raid always finishes.")
     controls["speedTimer"] := PgText(p,222,356,"",true)
     controls["speedCount"] := PgText(p,222,399,"",true)
-    PgButton(p,222,461,348,"Back to rotation",SelectPage.Bind("Modes"))
+    PgButton(p,222,461,348,"Back to Modes",SelectPage.Bind("Modes"))
     Pane(p,618,"02","After Speed Raid")
     PgButton(p,618,175,348,"Game loadouts",SelectPage.Bind("Loadouts"),true)
     PgText(p,618,248,"The next mode uses its saved loadout.")
-    PgText(p,618,301,"When the next mode uses Current",true)
-    controls["restoreToggle"] := PgButton(p,618,347,348,"",SpToggle.Bind("RestoreMain"))
+    PgText(p,618,301,"If you chose Current",true)
+    ModeSwitch(p,618,347,"restoreToggle","Restore last loadout",SpToggle.Bind("RestoreMain"))
     PgText(p,618,418,"Also applies to single Speed Raid tests.")
     PgText(p,618,462,"Set main restoration under Loadouts.")
     Pane(p,1014,"03","Single run")
@@ -8839,7 +9399,7 @@ BuildPages() {
 
     p := "Loadouts"
     Pane(p,222,"01","Pick a saved loadout")
-    PgText(p,618,105,"Rows in Bag, from top to bottom",true,309)
+    PgText(p,618,105,"Rows in your Bag",true,309)
     HelpButton(p,937,106,"Rows in Bag")
     PgText(p,1014,105,"Test from the main lobby",true,309)
     HelpButton(p,1333,106,"Equip now")
@@ -8852,7 +9412,7 @@ BuildPages() {
         }
         controls["test" mode] := PgButton(p,1160,y,202,"Equip now",TestPreset.Bind(mode))
     }
-    controls["repairMain"] := PgButton(p,222,480,348,"",SpToggle.Bind("RepairMain"))
+    ModeSwitch(p,222,480,"repairMain","Restore main + assists",SpToggle.Bind("RepairMain"))
     HelpButton(p,582,489,"Restore main + assists")
     PgText(p,630,469,"After Speed Raid",true,732)
     PgText(p,630,503,"Restore the original main and both assists in the Speed Raid loadout.",false,732)
@@ -8860,7 +9420,7 @@ BuildPages() {
     p := "Webhooks"
     Pane(p,222,"01","Discord webhook")
     controls["hookStatus"] := PgText(p,222,177,"",true)
-    PgButton(p,222,240,348,"Edit webhook  /  Ctrl+F10",EditDiscord,true)
+    controls["hookKey"] := PgButton(p,222,240,348,"Edit webhook  /  Ctrl+F10",EditDiscord,true)
     PgButton(p,222,304,348,"Send test report",TestDiscord)
     PgText(p,222,376,"The test sends your current totals")
     PgText(p,222,408,"without capturing a game screen.")
@@ -8887,8 +9447,6 @@ BuildPages() {
     PgText(p,1014,465,"Pause before switching windows.")
     PgText(p,1014,500,"These settings work without Discord.")
 
-
-
     p := "Tests"
     controls["checks"] := []
     Pane(p,222,"01","From the lobby")
@@ -8897,7 +9455,7 @@ BuildPages() {
     PgText(p,222,263,"Use Finish Infinite to end it early.")
     controls["checks"].Push(PgButton(p,222,318,348,"Run one Speed Raid",SpTest))
     PgText(p,222,373,"Uses one available Speed Raid entry.")
-    controls["checks"].Push(PgButton(p,222,428,348,"Join and replay a Dimension",DungeonTask.Bind("joinPlay",true)))
+    controls["checks"].Push(PgButton(p,222,428,348,"Play a saved Dimension",DungeonTask.Bind("joinPlay",true)))
     PgText(p,222,483,"Uses your selected recording.")
 
     Pane(p,618,"02","Already in battle")
@@ -8920,33 +9478,33 @@ BuildPages() {
     PgText(p,1014,483,"Click Equip now to test a loadout.")
 
     p := "Guide"
-    Pane(p,222,"01","Starting the loop")
+    Pane(p,222,"01","Getting started")
     PgText(p,222,168,"Open Anime Dimensions.",true)
     PgText(p,222,211,"1920 x 1080 works best. Try Tests.")
     PgText(p,222,246,"Turn off Auto Retry and Shift Lock.")
     PgText(p,222,302,"What should run between raids?",true)
-    PgText(p,222,345,"Pick a mode between raids in Modes.")
+    PgText(p,222,345,"Open Modes and pick what to play.")
     PgText(p,222,380,"Pick a saved row in Loadouts.")
-    PgText(p,222,415,"Then click Start hourly loop.")
+    PgText(p,222,415,"Then click Start macro.")
     PgButton(p,222,475,348,"Choose a mode",SelectPage.Bind("Modes"),true)
 
     Pane(p,618,"02","Manage a run")
-    PgText(p,618,168,"The loop repeats until you stop it.",true)
-    PgText(p,618,211,"F1 start   /   F2 stop   /   F3 pause")
-    PgText(p,618,246,"F3 resumes. F5 restarts when idle.")
+    PgText(p,618,168,"Runs until you press Stop.",true)
+    PgText(p,618,211,"Set shortcuts on the Keybinds page.")
+    PgText(p,618,246,"Restart only while idle.")
     PgText(p,618,281,"Pause before resizing during replay.")
     PgText(p,618,337,"Playing Infinite?",true)
-    PgText(p,618,380,"F7 starts Infinite resets early.")
-    PgText(p,618,415,"F1 picks up an active Infinite run.")
+    PgText(p,618,380,"Finish Infinite starts resets early.")
+    PgText(p,618,415,"Start can detect an active run.")
     PgButton(p,618,475,348,"Open tests",SelectPage.Bind("Tests"))
 
     Pane(p,1014,"03","Record a Dimension")
     PgText(p,1014,168,"Pick a map, difficulty and slot.",true)
     PgText(p,1014,211,"Turn off Auto Play and Shift Lock.")
     PgText(p,1014,246,"In the lobby, click Join and record.")
-    PgText(p,1014,281,"Inside? F4 records without a timer.")
+    PgText(p,1014,281,"Rewards save your run automatically.")
     PgText(p,1014,337,"Start playing when REC appears.",true)
-    PgText(p,1014,380,"Auto-save at rewards or F2 to save.")
+    PgText(p,1014,380,"Press Stop to save early.")
     PgText(p,1014,415,"Use the same camera angle to replay.")
     PgButton(p,1014,475,348,"Open Dimensions",SelectPage.Bind("Dimensions"))
 
@@ -8971,7 +9529,7 @@ BuildPages() {
     PgText(p,1014,226,"Settings and recordings stay on this PC.")
     PgButton(p,1014,325,348,"Open recordings folder",OpenRouteFolder)
     PgButton(p,1014,389,348,"Open setup guide",SelectPage.Bind("Guide"))
-    PgButton(p,1014,453,348,"Restart macro  /  F5",RestartPanel)
+    controls["restartKey"] := PgButton(p,1014,453,348,"Restart macro  /  F5",RestartPanel)
 }
 
 SelectPage(label, *) {
@@ -8991,13 +9549,9 @@ SelectPage(label, *) {
         item.Visible := true
     for name, items in pageItems {
         active := name = label
-        controls["nav" name "Bar"].Visible := active
-        for suffix in ["","Glyph"] {
-            nav := controls["nav" name suffix]
-            try nav.Opt("Background" (active ? "3C2733" : "18191F"))
-            nav.SetFont("c" (active ? "FFB0BF" : "B4B6C3"))
-            nav.Redraw()
-        }
+        nav := controls["nav" name]
+        SurfaceStyle(nav,(active ? "E94E86" : "18191F"),(active ? "FFFFFF" : "E7E6EE"))
+        nav.Redraw()
     }
     controls["heading"].Text := label
     SetActionArea()
@@ -9022,7 +9576,7 @@ ChooseMinute(minute, *) {
     cutoff := minute
     SaveFillerSettings()
     RefreshSettings()
-    WriteLog(filler = "Dimensions" ? "Stop replaying at :" cutoff ". Finish the current run, then Leave."
+    WriteLog(filler = "Dimensions" ? "Stop replaying at :" cutoff ". Finish the current run first."
         : "Infinite cutoff set to :" cutoff ".")
 }
 
@@ -9162,14 +9716,15 @@ RefreshSettings() {
         case "Loadouts":
             PaintPresets()
         case "Speed Raid":
-            controls["speedToggle"].Text := "Include Speed Raids     " (speedEnabled ? "ON" : "OFF")
-            controls["restoreToggle"].Text := "Restore previous loadout     " (restoreMain ? "ON" : "OFF")
+            SwitchState("speedToggle",speedEnabled)
+            SwitchState("restoreToggle",restoreMain)
             controls["speedCount"].Text := "Speed Raids this session     " counts.speed
             controls["speedTimer"].Text := SpTimerText()
     }
 }
 
 PaintModeSettings() {
+    controls["raidChoiceButton"].Text := raidNames[raidChoice] "     ▾"
     for minute in [55,57,59] {
         item := controls["minute" minute]
         maps := filler = "Dimensions"
@@ -9179,15 +9734,15 @@ PaintModeSettings() {
         }
         x := maps ? 618+(A_Index-1)*118 : (minute = 57 ? 618 : 797)
         item.Move(UiPx(x),UiPx(207),UiPx(maps ? 112 : 169),UiPx(46))
+        RoundControl(item)
         item.Visible := true
-        try item.Opt("Background" (cutoff = minute ? "FF9DB0" : "2B2D39"))
-        item.SetFont("c" (cutoff = minute ? "2B151D" : "F2F2F5"))
+        SurfaceStyle(item,(cutoff = minute ? "FF95BE" : "2B2D39"),(cutoff = minute ? "2B151D" : "F2F2F5"))
         item.Redraw()
     }
-    controls["raidLink"].Text := "Raid rejoin    /    " raidLink
-    controls["raidHint"].Text := raidLink = "Off" ? "Click to select App or Browser." : "125s timeout   /   2 rejoins per hour"
-    controls["afk"].Text := "Move every 5 minutes     " (antiAfk ? "ON" : "OFF")
-    controls["dailyToggle"].Text := "Include daily challenge     " (dailyEnabled ? "ON" : "OFF")
+    controls["raidLink"].Text := (raidLink = "App" ? "Roblox app" : raidLink) "     ▾"
+    controls["raidHint"].Text := raidLink = "Off" ? "Click to select App or Browser." : "Testing may reopen Roblox."
+    SwitchState("afk",antiAfk)
+    SwitchState("dailyToggle",dailyEnabled)
     controls["dailyHint"].Text := DailyHint()
     ShowFiller()
 }
@@ -9359,8 +9914,49 @@ LatestLog(*) {
     DllCall("user32\SendMessageW","Ptr",hwnd,"UInt",0xB6,"Ptr",0,"Ptr",1000000,"Ptr")
 }
 
+LogOptions(*) {
+    options := Menu()
+    options.Add("Open log folder",OpenLogs)
+    options.Add("Export log",ExportLog)
+    options.Add("Jump to latest",ShowLatest)
+    options.Add("About the log",ExplainSetting.Bind("Process log"))
+    options.Show()
+}
+
+ShowLatest(*) {
+    if !vista.details
+        ToggleDetails()
+    LatestLog()
+}
+
+ToggleDetails(*) {
+    vista.details := !vista.details
+    controls["history"].Visible := false
+    for ctl in vista.rows
+        ctl.Visible := !vista.details
+    controls["details"].Text := vista.details ? "Recent" : "Full log"
+    controls["history"].Visible := vista.details
+    PaintLog()
+}
+
 PaintLog() {
     vista.dirty := false
+    controls["logSize"].Text := journal.failed ? "Disk error" : ""
+    if !vista.details {
+        loop 3 {
+            row := (A_Index-1)*3+1
+            line := historyLines.Has(Max(0,historyLines.Length-3)+A_Index) ? historyLines[Max(0,historyLines.Length-3)+A_Index] : ""
+            vista.rows[row].Text := SubStr(line,1,8)
+            message := Trim(SubStr(line,13))
+            if InStr(message,"Between raids  |  ") = 1
+                message := Trim(SubStr(message,InStr(message,"|")+1)) " selected"
+            else if InStr(message,"Roblox    /    ") = 1 && (InStr(message,"Ready") || InStr(message,"Adaptive"))
+                message := "Roblox connected"
+            vista.rows[row+1].SetFont(A_Index=3 && !RegExMatch(message,"i)error|unable|failed|stopped|paused|could not|missing") ? "c87E5AC" : "cE9E8F1")
+            vista.rows[row+1].Text := message
+        }
+        return
+    }
     ; A live update should not drag the view back down while reading a failure.
     hwnd := controls["history"].Hwnd
     si := Buffer(28,0)
@@ -9370,7 +9966,7 @@ PaintLog() {
     if keep
         first := DllCall("user32\SendMessageW","Ptr",hwnd,"UInt",0xCE,"Ptr",0,"Ptr",0,"Int")
     controls["history"].Value := LogText()
-    controls["logSize"].Text := journal.failed ? "Disk error" : historyLines.Length "/1500"
+    controls["logSize"].Text := journal.failed ? "Disk error" : ""
     if keep {
         current := DllCall("user32\SendMessageW","Ptr",hwnd,"UInt",0xCE,"Ptr",0,"Ptr",0,"Int")
         DllCall("user32\SendMessageW","Ptr",hwnd,"UInt",0xB6,"Ptr",0,"Ptr",first-current)
@@ -9430,7 +10026,10 @@ SyncPanel() {
     state := !running ? "STOPPED" : cancelled ? "STOPPING" : holdRun ? "PAUSED" : "RUNNING"
     if previous != state {
         previous := state
-        controls["raidPick"].Enabled := !running
+        for field in shortcuts.fields
+            field.Enabled := !running
+        controls["raidChoiceButton"].Enabled := !running
+        controls["mapChoiceButton"].Enabled := !running
         controls["gapEdit"].Enabled := !running || holdRun
         controls["gapSave"].Enabled := !running || holdRun
         controls["testNote"].Text := running ? "Stop the current run to use Tests." : "The buttons below start real runs."
@@ -9439,8 +10038,7 @@ SyncPanel() {
         badge := controls["runBadge"]
         fg := state = "RUNNING" ? "91DBB4" : state = "PAUSED" ? "FFD68E" : "FFC0CC"
         bg := state = "RUNNING" ? "22362F" : state = "PAUSED" ? "423422" : "3A2531"
-        badge.Opt("Background" bg)
-        badge.SetFont("c" fg)
+        SurfaceStyle(badge,bg,fg)
         badge.Text := state
         badge.Redraw()
         SetActionArea()
@@ -9473,7 +10071,7 @@ PanelRunAction(first) {
     if !IsObject(rotation) || cancelled
         return
     if !holdRun {
-        holdRun := true, rescan := true
+        SetSessionPause(true), rescan := true
         Status("Paused from the control panel")
         return
     }
@@ -9504,7 +10102,7 @@ PanelRunAction(first) {
     }
     if !running || cancelled || !IsObject(rotation)
         return
-    rescan := true, holdRun := false
+    rescan := true, SetSessionPause(false)
     Status("Resuming  |  rechecking time and game")
     if !vista.parked
         ParkBoard()
@@ -9533,7 +10131,7 @@ BoardMouseActivate(wp,lp,msg,hwnd) {
 PauseForNavigation() {
     global holdRun,rescan
     if vista.parked && running && !cancelled && !holdRun && IsObject(rotation) {
-        holdRun := true, rescan := true
+        SetSessionPause(true), rescan := true
         Status("Paused  |  Reviewing the control panel")
     }
 }
@@ -9646,7 +10244,7 @@ MakeStatus() {
     hud := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale +E0x08080020")
     vista.hud := hud
     hud.BackColor := "191A23"
-    hud.AddText("x0 y0 w4 h150 BackgroundFF9DB0","")
+    hud.AddText("x0 y0 w4 h150 BackgroundFF95BE","")
     StatusCell("name",15,7,112,20,"Atherls Macro",10,"FFA5BA",true)
     StatusCell("live",128,7,99,20,"RUNNING",9,"8AE7C3",true,true)
     StatusCell("mode",15,29,212,25,"Starting",12,"F5F5FA",true)
@@ -9790,7 +10388,9 @@ RefreshDesk(*) {
     }
     if !running && lastDetected != note {
         lastDetected := note
-        BoardPut("state",note)
+        connected := hint = "" && SupportedSize(w,h)
+        controls["state"].SetFont(connected ? "c83ECB1" : "cCBCBD9")
+        BoardPut("state",connected ? "Roblox connected" : note)
         WriteLog(note)
     }
 }
@@ -9888,20 +10488,23 @@ ShowFiller() {
     for name in ["Infinite","Dimensions"] {
         item := controls["fill" name]
         active := filler = name
-        try item.Opt("Background" (active ? "FF9DB0" : "2B2D39"))
-        item.SetFont("c" (active ? "2B151D" : "F2F2F5"))
+        SurfaceStyle(item,(active ? "FF95BE" : "2B2D39"),(active ? "2B151D" : "F2F2F5"))
         item.Redraw()
     }
-    controls["fillerTitle"].Text := maps ? "Stop replaying Dimensions at" : "Finish Infinite at"
-    controls["fillerDetail"].Text := maps ? RouteTitle() : "Reset interval in seconds"
-    controls["fillerHelp"].Text := maps ? (FileExist(RouteFile()) ? "Recording saved for this slot." : "Record a run in Dimensions first.") : "Resets run in groups of three."
-    controls["raidMain"].Text := "Raid   /   " PresetTitle("Raid")
-    controls["fillerMain"].Text := filler "   /   " PresetTitle(filler)
+    controls["betweenHeading"].Text := maps ? "Dimension settings" : "Infinite settings"
+    controls["fillerTitle"].Text := maps ? "Stop starting runs at" : "Finish Infinite at"
+    controls["pickupHint"].Text := (60-Integer(cutoff)) " min before the next raid."
+    controls["dimHint"].Text := raidLink = "Off" ? "Leave after rewards." : "Rejoin after rewards at cutoff."
+    controls["fillerDetail"].Text := maps ? RouteTitle() : "Seconds between resets"
+    controls["fillerHelp"].Text := maps ? (FileExist(RouteFile()) ? "Recording ready." : "Record a run in Dimensions first.") : "Already in Infinite? Press Start."
+    controls["raidMain"].Text := "Raid loadout      " PresetTitle("Raid")
+    controls["fillerMain"].Text := filler " loadout      " PresetTitle(filler)
     for key in ["gapEdit","gapSave","pickupHint"]
         controls[key].Visible := !maps && selectedPage = "Modes"
     for key in ["editRoute","dimHint"]
         controls[key].Visible := maps && selectedPage = "Modes"
-    controls["speedMode"].Text := "Speed Raid settings     /     " (speedEnabled ? "ON" : "OFF")
+    controls["speedMode"].Text := "Speed Raid        " (speedEnabled ? "On" : "Off")
+    SurfaceStyle(controls["speedMode"],"2B2D39",speedEnabled ? "86E8B4" : "DDDDE8")
 }
 
 
@@ -9910,9 +10513,8 @@ BuildDungeonPages() {
     Pane(p,222,"01","Map and party")
     PgText(p,222,162,"Dimension",true)
     desk.SetFont("s" UiPt(12) " w500","Segoe UI")
-    pick := desk.AddDropDownList("x" UiPx(222) " y" UiPx(201) " w" UiPx(348) " r14 Choose" DimIndex() " c181920",dungeonList)
-    pick.OnEvent("Change",ChooseDungeon)
-    controls["DimensionsPick"] := OnPage(p,pick)
+    controls["DimensionsPick"] := desk.AddDropDownList("Hidden x0 y0 w1 Choose" DimIndex(),dungeonList)
+    controls["mapChoiceButton"] := PgButton(p,222,201,348,dungeonList[DimIndex()] "     ▾",PickGameOption.Bind(false))
     PgText(p,222,249,"Difficulty",true,309)
     HelpButton(p,541,250,"Difficulty")
     for i in [1,2,3] {
@@ -9920,8 +10522,8 @@ BuildDungeonPages() {
         controls["difficulty" i].Visible := false
     }
     controls["diffNote"] := PgText(p,222,342,"")
-    controls["hard"] := PgButton(p,222,385,348,"",ToggleDungeon.Bind("hard"))
-    controls["friends"] := PgButton(p,222,443,348,"",ToggleDungeon.Bind("friends"))
+    ModeSwitch(p,222,385,"hard","Hardcore",ToggleDungeon.Bind("hard"))
+    ModeSwitch(p,222,443,"friends","Friends only",ToggleDungeon.Bind("friends"))
     controls["dimMain"] := PgButton(p,222,501,348,"",SelectPage.Bind("Loadouts"))
 
     Pane(p,618,"02","Recording slots")
@@ -9941,10 +10543,10 @@ BuildDungeonPages() {
     PgText(p,1014,162,"From the main lobby",true)
     PgButton(p,1014,208,348,"Join and record",DungeonTask.Bind("joinRec",true),true)
     PgText(p,1014,265,"Wait for REC, then play the fight.")
-    PgText(p,1014,297,"Auto-save at rewards or F2 to save.")
-    PgText(p,1014,329,"F4 records without a timer check.")
+    PgText(p,1014,297,"Press Stop to save early.")
+    PgText(p,1014,329,"Rewards save your run automatically.")
     PgText(p,1014,385,"Already inside this Dimension?",true)
-    PgButton(p,1014,428,169,"Record here  /  F4",DungeonTask.Bind("rec",true))
+    PgButton(p,1014,428,169,"Record here",DungeonTask.Bind("rec",true))
     PgButton(p,1193,428,169,"Replay once",DungeonTask.Bind("play",true))
     PgText(p,1014,495,"Keep mouse still. Do not right-click.")
 }
@@ -9961,9 +10563,9 @@ DimPaintChoices() {
         w := Floor(354/choices.Length)-6
         x := 222+(i-1)*(w+6)
         btn.Move(UiPx(x), UiPx(289), UiPx(w), UiPx(46))
+        RoundControl(btn)
         btn.Text := choices[i]
-        btn.Opt("Background" (active ? "FF9DB0" : "2B2D39"))
-        btn.SetFont("c" (active ? "2B151D" : "F2F2F5"))
+        SurfaceStyle(btn,(active ? "FF95BE" : "2B2D39"),(active ? "2B151D" : "F2F2F5"))
         btn.Visible := true
         btn.Redraw()
     }
@@ -9992,6 +10594,33 @@ ImportOldRoute(*) {
     } catch as err {
         WriteLog("Could not import the old route. " err.Message)
     }
+}
+
+PickGameOption(raid,*) {
+    if running || uiBusy
+        return
+    choices := raid ? raidNames : dungeonList
+    current := raid ? raidChoice : DimIndex()
+    list := Menu()
+    for i,name in choices
+        list.Add(name,ApplyGameChoice.Bind(raid,i))
+    list.Check(current "&")
+    btn := controls[raid ? "raidChoiceButton" : "mapChoiceButton"]
+    btn.GetPos(&x,&y,,&h)
+    CoordMode "Menu","Client"
+    list.Show(x,y+h)
+}
+
+ApplyGameChoice(raid,i,*) {
+    if running || uiBusy
+        return
+    choice := controls[raid ? "raidPick" : "DimensionsPick"]
+    choice.Choose(i)
+    if raid
+        ChooseHourlyRaid(choice)
+    else
+        ChooseDungeon(choice)
+    RefreshSettings()
 }
 
 ChooseHourlyRaid(ctrl, *) {
@@ -10081,20 +10710,22 @@ UpdateRouteInfo() {
     controls["testRoute"].Text := FileExist(RouteFile()) ? RouteTitle() : "Choose a saved recording first."
     if selectedPage != "Dimensions"
         return
+    controls["mapChoiceButton"].Text := dungeonList[DimIndex()] "     ▾"
     controls["routeName"].Text := RouteTitle()
     controls["DimensionsInfo"].Text := note
     controls["shareOut"].Enabled := !!FileExist(RouteFile())
     for i in [1,2,3] {
         item := controls["DimensionsSlot" i]
-        try item.Opt("Background" (routeSlot = i ? "FF9DB0" : "2B2D39"))
-        item.SetFont("c" (routeSlot = i ? "2B151D" : "F2F2F5"))
+        SurfaceStyle(item,(routeSlot = i ? "FF95BE" : "2B2D39"),(routeSlot = i ? "2B151D" : "F2F2F5"))
         item.Redraw()
     }
     DimPaintChoices()
 
     controls["hard"].Enabled := dungeonName != "Christmas"
-    controls["hard"].Text := dungeonName = "Christmas" ? "Hardcore    /    Unavailable" : "Hardcore    /    " (useHard ? "ON" : "OFF")
-    controls["friends"].Text := "Friends Only    /    " (friendsOnly ? "ON" : "OFF")
+    SwitchState("hard",useHard && dungeonName != "Christmas")
+    if dungeonName = "Christmas"
+        controls["hard"].Text := "Off"
+    SwitchState("friends",friendsOnly)
 }
 
 CanFinishFromPanel() {
@@ -10107,7 +10738,7 @@ ShowFinishAction() {
     controls["hint"].Visible := !available
     controls["finishInf"].Visible := available
     if available
-        controls["finishInf"].Text := holdRun ? "Resume and finish Infinite" : "Finish Infinite  /  F7"
+        controls["finishInf"].Text := holdRun ? "Resume and finish Infinite" : "Finish Infinite  /  " ShortcutLabel(5)
 }
 
 FinishFromPanel(*) {
@@ -10115,7 +10746,7 @@ FinishFromPanel(*) {
     if !CanFinishFromPanel()
         return
     ; The control panel can gain focus just before the normal auto-pause.
-    holdRun := true, rescan := true
+    SetSessionPause(true), rescan := true
     PanelRunAction(true)
     if CanFinishFromPanel() && !holdRun && WinActive("ahk_id " gameWindow) {
         FinishEarly()
@@ -10126,25 +10757,25 @@ FinishFromPanel(*) {
 SetActionArea() {
     ShowFinishAction()
     if running {
-        controls["primary"].Text := !IsObject(rotation) ? (capturing ? "Recording" : "In progress") : (holdRun ? "Resume  /  F3" : "Pause  /  F3")
+        controls["primary"].Text := !IsObject(rotation) ? (capturing ? "Recording" : "In progress") : (holdRun ? "Resume  /  " ShortcutLabel(3) : "Pause  /  " ShortcutLabel(3))
         controls["primary"].Enabled := IsObject(rotation) && !cancelled
-        controls["secondary"].Text := capturing ? "Save recording  /  F2" : (IsObject(rotation) ? "Stop run  /  F2" : "Stop  /  F2")
+        controls["secondary"].Text := capturing ? "Save recording  /  " ShortcutLabel(2) : (IsObject(rotation) ? "Stop run  /  " ShortcutLabel(2) : "Stop  /  " ShortcutLabel(2))
         controls["hint"].Text := holdRun ? "Resume returns you to Roblox." : (vista.parked ? "Pause to edit your settings." : "Keep Roblox in front while playing.")
         return
     }
     controls["primary"].Enabled := true
     switch selectedPage {
         case "Dashboard":
-            top := "Start hourly loop  /  F1", bottom := "Display settings", hint := "Start in the lobby or during Infinite."
+            top :=  "Start macro      " ShortcutLabel(1), bottom := "Display settings", hint := "Keep Roblox open while playing."
         case "Dimensions":
             top := "Join only", bottom := "Join and replay once", hint := "Start in the main lobby."
         case "Tests":
             top := "Open Modes", bottom := "Open guide", hint := "Each test runs once."
         case "Modes":
-            top := "Start hourly loop  /  F1", bottom := filler = "Dimensions" ? "Run a Dimension once" : "Run Infinite once"
-            hint := "The loop repeats until you stop it."
+            top :=  "Start macro      " ShortcutLabel(1), bottom := filler = "Dimensions" ? "Run a Dimension once" : "Run Infinite once"
+            hint := "Runs until you press Stop."
         default:
-            top := "Start hourly loop  /  F1", bottom := "Open tests", hint := "Start in the lobby or during Infinite."
+            top :=  "Start macro      " ShortcutLabel(1), bottom := "Open tests", hint := "Keep Roblox open while playing."
     }
     controls["primary"].Text := top
     controls["secondary"].Text := bottom
@@ -10392,9 +11023,6 @@ ShareRecording(action,*) {
     }
 }
 
-
-
-
 ; Use Windows virtual keys for letters and digits so the active keyboard
 ; layout supplies the logical keys. Keep stored event IDs unchanged.
 RouteKey(id) {
@@ -10467,7 +11095,15 @@ RouteCaptureEvent(id, pressed) {
 
 RouteGuard() {
     Guard()
+    ; Give a modified stop/save chord time to complete before the shortcut guard fires.
     for key in ["Escape","Enter","vkBF","LWin","RWin","Alt","Ctrl"] {
+        if capturing && (key = "Ctrl" || key = "Alt") && InStr(shortcuts.keys[2],key = "Ctrl" ? "^" : "!") && GetKeyState(key,"P") {
+            untilKey := A_TickCount+650
+            while !finishRoute && GetKeyState(key,"P") && A_TickCount < untilKey
+                WaitMs(15)
+            if finishRoute
+                return
+        }
         if GetKeyState(key,"P")
             throw Error("Stopped for a menu, chat or shortcut.")
     }
@@ -10478,7 +11114,7 @@ RestartPanel(*) {
         WriteLog("Stop the run or finish the current task before restarting.")
         return
     }
-    if !KeyWait("F5","T3") || running || uiBusy || capturing
+    if !KeyWait(ShortcutBase(6),"T3") || running || uiBusy || capturing
         return
     Reload()
 }
@@ -10499,7 +11135,7 @@ RecordBanner(title,detail,brief := false) {
             HideStatus()
             g := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale +E0x08080020")
             g.BackColor := "191922"
-            g.SetFont("s" Max(7,Round(12*96/A_ScreenDPI)) " Bold cFF9DB0","Segoe UI")
+            g.SetFont("s" Max(7,Round(12*96/A_ScreenDPI)) " Bold cFF95BE","Segoe UI")
             g.AddText("vHeadline x14 y7 w338 h24",title)
             g.SetFont("s" Max(7,Round(10*96/A_ScreenDPI)) " Norm cF4F4F8","Segoe UI")
             g.AddText("vDetail x14 y33 w338 h22",detail)
@@ -10519,24 +11155,23 @@ RecordBanner(title,detail,brief := false) {
 }
 
 CountdownRoute(label,manual := false,recording := false) {
-    if !manual {
-        deadline := RouteClock()+3500
-        while !DimBattle() {
-            if RouteClock() >= deadline
-                throw Error("Dimension timer not visible.")
-            WaitMs(150)
+    deadline := RouteClock()+180000
+    loop {
+        if !manual
+            WaitDimensionReady(deadline)
+        loop 3 {
+            if recording
+                RecordBanner("Get ready   /   " (4-A_Index),"Keep mouse still. No right-click.")
+            Status(label " in " (4-A_Index))
+            WaitMs(1000)
         }
+        RouteGuard()
+        if manual || DimBattle()
+            break
+        Status("Waiting for the Dimension timer before restarting countdown")
     }
-    loop 3 {
-        if recording
-            RecordBanner("Get ready   /   " (4-A_Index),"Keep mouse still. No right-click.")
-        Status(label " in " (4-A_Index))
-        WaitMs(1000)
-    }
-    RouteGuard()
-    if !manual && !DimBattle()
-        throw Error("Dimension timer not visible. Try F4 inside the fight.")
     for id, key in gameKeys
+
         if GetKeyState(RouteKey(id),"P")
             throw Error("Release game controls before starting.")
 }
@@ -10579,11 +11214,11 @@ CaptureRoute(manual) {
                 }
                 if shown != t//1000 {
                     shown := t//1000
-                    RecordBanner(Format("REC   {:02}:{:02}     /     F2 to save",shown//60,Mod(shown,60)),RouteTitle())
+                    RecordBanner(Format("REC   {:02}:{:02}     /     " ShortcutLabel(2) " to save",shown//60,Mod(shown,60)),RouteTitle())
                 }
-                checkAt := t + 160
+                checkAt := t + (rewards ? 120 : 350)
             }
-            Sleep 8
+            Sleep 15
         }
     } catch as err {
         if cancelled || !routeCapture.events.Length || !WinWaitActive("ahk_id " desk.Hwnd,,1)
@@ -10651,13 +11286,15 @@ PlayRoute(route, state := 0) {
         state.started := true
     }
     RouteGuard()
-    if !DimBattle() || Seen("Rewards")
-        return
+    if Seen("Rewards")
+        return "rewards"
+    if !DimBattle()
+        return "pending"
     Status("Replaying " RouteTitle())
     SetKeyDelay -1,-1
     SetMouseDelay -1
     StartActivityClock()
-    started := RouteClock()-state.elapsed, checkAt := 0, misses := 0
+    started := RouteClock()-state.elapsed, checkAt := state.elapsed+500, lobbyAt := state.elapsed+2000
     try {
         ; Guard throws on pause or focus loss. Only reapply recorded holds
         ; after confirming combat, never during a popup or countdown.
@@ -10672,17 +11309,28 @@ PlayRoute(route, state := 0) {
             RouteGuard()
             t := RouteClock()-started
             state.elapsed := Min(t,route.duration)
+            ; A missing battle clock is not a transition. Check for positive
+            ; evidence of results or a stable lobby instead of restarting input.
             if t >= checkAt {
                 if Seen("Rewards")
-                    return
-                misses := (Seen("DungeonHUD") || DimBattle()) ? 0 : misses+1
-                if misses >= 2 {
-                    if Seen("Rewards") || LobbyVisible()
-                        return
-                    throw Error("Dimension timer hidden. Waiting for the game.")
-                }
-                checkAt := t+140
+                    return "rewards"
+                checkAt := t+500
                 ReplayActivity(route,state.index,t)
+            }
+            if t >= lobbyAt {
+                lobbyAt := t+2000
+                if FillerLobby() && !ShiftedTimer(GameImage(true)) {
+                    ; Release holds before waiting on a possible teleport.
+                    ReleaseGameKeys()
+                    WaitMs(500)
+                    if Seen("Rewards")
+                        return "rewards"
+                    if FillerLobby() && !ShiftedTimer(GameImage(true)) {
+                        WriteLog("Replay ended  |  confirmed return to lobby")
+                        return "lobby"
+                    }
+                    return "pending"
+                }
             }
             if state.index <= route.events.Length && route.events[state.index][1] <= t
                 StartActivityClock()
@@ -10693,7 +11341,7 @@ PlayRoute(route, state := 0) {
                     MouseMove Min(gameView.w-1,Round(e[3]*gameView.w/5760)), Min(gameView.h-1,Round(e[4]*gameView.h/3240)), 0
                 } else {
                     if id = 2 && e[3] && Seen("Rewards")
-                        return
+                        return "rewards"
                     if e[3]
                         heldGameKeys[id] := true
                     SendEvent "{Blind}{" RouteKey(id) (e[3] ? " down}" : " up}")
@@ -10705,7 +11353,9 @@ PlayRoute(route, state := 0) {
             }
             if t >= route.duration
                 break
-            Sleep 5
+            ; Sleep longer in quiet gaps, with a full guard before each input.
+            nextEvent := state.index <= route.events.Length ? route.events[state.index][1] : route.duration
+            Sleep Max(1,Min(24,nextEvent-(RouteClock()-started)-10))
         }
     } finally {
         ReleaseGameKeys()
@@ -10713,6 +11363,7 @@ PlayRoute(route, state := 0) {
         SetMouseDelay 25
     }
     WriteLog("Replay finished. " RouteTitle())
+    return "finished"
 }
 
 ; Record and single-run tests never vote Retry or Leave.
@@ -10778,8 +11429,15 @@ DungeonTask(task, fromPanel := true, *) {
                 if CaptureRoute(task = "rec") && WinActive("ahk_id " gameWindow)
                     try DimTestCapture(500)
             case "joinPlay", "play":
-                PlayRoute(route)
-                DimTestCapture(12000)
+                progress := RouteProgress()
+                loop {
+                    outcome := PlayRoute(route,progress)
+                    if outcome != "pending"
+                        break
+                    WaitDimensionReady(RouteClock()+180000)
+                }
+                if outcome != "lobby"
+                    DimTestCapture(12000)
         }
     } catch as err {
         if task = "rec" || task = "joinRec"
@@ -11139,8 +11797,15 @@ ConfigureDimension() {
 
 JoinDungeon() {
     Status("Starting " dungeonName " Dimension")
-    if Seen("DungeonHUD")
+    if DimBattle()
         throw Error("Return to the main lobby first.")
+    deadline := RouteClock()+180000
+    while !MenuState("Play|Modes|DimensionMenu|Tabs",0) && !SpHaveBag() {
+        if RouteClock() >= deadline
+            throw Error("Lobby still loading. Check Roblox and try again.")
+        DismissJoinEvent()
+        WaitMs(300)
+    }
     EquipOnce("Dimensions")
     if OpenPlayMenu() = "Tabs"
         throw Error("Return to the main lobby to start a dungeon.")
@@ -11151,17 +11816,22 @@ JoinDungeon() {
     Status("Starting the party  |  " dungeonName "  /  " dimDifficulty)
     MenuClick("Start Dimension",350,223,"DungeonParty","",3500)
 
-    Status("Waiting for the Dimension battle timer")
-    deadline := RouteClock()+90000
+    Status("Waiting for the Dimension battle timer  |  " ShortcutLabel(2) " to cancel")
+    WaitDimensionReady(RouteClock()+180000)
+}
+
+WaitDimensionReady(deadline) {
     while RouteClock() < deadline {
+        RouteGuard()
         if DimBattle() {
             WaitMs(350)
             if DimBattle()
                 return
         }
-        WaitMs(200)
+        WaitMs(250)
     }
-    throw Error("No timer after 90 seconds. Click Record here once the battle starts.")
+    throw Error("Battle timer did not stabilize. Use " ShortcutLabel(4) " once ready.")
+
 }
 
 

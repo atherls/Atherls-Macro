@@ -1,13 +1,16 @@
-## Atherls Macro v1.05
+## Atherls Macro v1.06
 
-- Infinite now watches the timer for up to 8.5 seconds per check and requires three forward ticks before taking over.
-- Speed Raid can restore the main character and both assists. Enable **Loadouts > Restore main + assists**. If a match is unclear, check the team manually and resume with F3.
-- Dimension recording captures overlapping key presses and releases using logical letters and numbers. Keep the mouse still and avoid right-click while recording.
-- Improved Create tab targeting, windowed menu detection and handling of the Join Event popup.
-- Added persistent activity logs, reward recognition improvements and a YouTube link under About.
+- The redesigned dashboard has resizable panels, simpler controls and a recent activity feed. Open **Full log** for details.
+- Customize all eight shortcuts in **Keybinds**. Duplicate shortcuts and reserved gameplay keys are blocked.
+- Session time and totals reset when you start a new rotation. Pausing freezes the timer, and stopping preserves the final time.
+- Dimension recording waits longer for slow loads. Replay no longer stops just because the timer disappears. In rotation, if rewards are still missing 30 seconds after playback, the macro can rejoin and retry without sending a failure alert for that attempt.
+- Infinite and Dimensions can rejoin after rewards at the hourly raid cutoff. Choose **Roblox app** or **Browser** in Modes. **Off** keeps Leave. Automatic reconnect also recognizes more disconnect dialogs.
+- Improved reward reading at 1366 × 768 and added Daily Challenge reward reports. Unreadable amounts stay out of totals.
+- Background update checks are silent. Open **About → Check for updates** to install future releases.
 
-**Controls** — F1 starts, F2 stops or saves, F3 pauses or resumes, F4 records here and F7 finishes Infinite early. F8 and F9 have been retired.
+### Updating
+Stop your current run, close the old script and open **Atherls-Macro-1.06.ahk** with AutoHotkey v2. Existing settings and recordings stay on this PC. You can also update from About in v1.05.
 
-Use **About > Check for updates** in v1.04 or download the attached .ahk file. Requires AutoHotkey v2.
+Default shortcuts: **F1** start, **F2** stop or save, **F3** pause or resume, **F4** record here. Keep Shift Lock and Auto Retry off.
 
-Validated with AutoHotkey v2 and isolated screenshot and input tests. Live gameplay and webhook accuracy across all resolutions remain unverified.
+Offline checks covered timing, shortcuts, screenshots and simulated recovery. Live reconnection and reward accuracy can vary by client and display.
